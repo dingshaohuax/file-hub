@@ -1,50 +1,39 @@
 import { Hono } from 'hono';
-import { basicAuth } from 'hono/basic-auth';
 import { HTTPException } from 'hono/http-exception';
 import config from '../../file-hub.config.json';
+import type { SessionResponse } from '../shared/auth';
 import type { ApiError, CreateFolderResponse, FilePage, StorageProvidersResponse, UploadResponse } from '../shared/storage';
+import { createSession, verifySession, type AuthBindings } from './auth';
 import { RequestError } from './errors';
 import { fileContentResponse } from './file-content';
 import { getStorageProviders, type UploadBody } from './storage';
 
-interface Bindings {
+interface Bindings extends AuthBindings {
   ASSETS: Fetcher;
   FILES?: R2Bucket;
-  FILE_HUB_USERNAME?: string;
-  FILE_HUB_PASSWORD?: string;
 }
 
-declare const __FILE_HUB_DEV_SERVER__: boolean;
-
-const allowLocalLoginBypass = typeof __FILE_HUB_DEV_SERVER__ !== 'undefined' &&
-  __FILE_HUB_DEV_SERVER__ && config.localDevWithoutLogin === true;
 const r2PublicBaseUrl = readR2PublicBaseUrl(config.r2PublicBaseUrl);
-const app = new Hono<{ Bindings: Bindings }>();
-
-app.use('*', async (c, next) => {
-  const {
-    FILE_HUB_USERNAME: username,
-    FILE_HUB_PASSWORD: password,
-  } = c.env;
-
-  if (username && password) {
-    const invalidUserMessage: ApiError = {
-      error: { code: 'unauthorized', message: '请输入文件管理账号和密码。' },
-    };
-    return basicAuth({ username, password, realm: 'File Hub', invalidUserMessage })(c, next);
-  }
-
-  if (allowLocalLoginBypass && !username && !password) {
-    await next();
-    return;
-  }
-
-  throw new RequestError(503, 'auth_unconfigured', '文件管理服务尚未配置登录凭据。');
-});
+const app = new Hono<{ Bindings: Bindings; Variables: { sessionExpiresAt: number } }>();
 
 app.use('/api/*', async (c, next) => {
   c.header('Cache-Control', 'no-store');
   await next();
+});
+
+app.post('/api/auth/login', async (c) => {
+  requireSameOrigin(c.req.raw);
+  const { password } = await readMutationBody(c.req.raw);
+  return c.json(await createSession(password, c.env));
+});
+
+app.use('/api/*', async (c, next) => {
+  c.set('sessionExpiresAt', await verifySession(c.req.header('Authorization'), c.env));
+  await next();
+});
+
+app.get('/api/auth/session', (c) => {
+  return c.json<SessionResponse>({ authenticated: true, expiresAt: c.var.sessionExpiresAt });
 });
 
 app.get('/api/providers', (c) => {

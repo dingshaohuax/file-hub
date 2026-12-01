@@ -3,7 +3,6 @@ import { Alert, Button, Drawer, Spin } from 'antd';
 import { Component, lazy, Suspense } from 'react';
 import type { ReactNode } from 'react';
 import type { StoredFile } from '../shared/storage';
-import { fileContentUrl } from './api';
 import './file-preview.css';
 
 const FilePreview = lazy(() => import('./FilePreview'));
@@ -23,13 +22,11 @@ class PreviewErrorBoundary extends Component<{ children: ReactNode }, { failed: 
   }
 }
 
-export function FilePreviewDrawer({ file, provider, onClose }: {
+export function FilePreviewDrawer({ file, contentUrl, onClose }: {
   file: StoredFile;
-  provider: string;
+  contentUrl: string;
   onClose: () => void;
 }) {
-  const downloadUrl = fileContentUrl(provider, file.id, true);
-
   return (
     <Drawer
       open
@@ -37,11 +34,21 @@ export function FilePreviewDrawer({ file, provider, onClose }: {
       size="min(100vw, 1000px)"
       styles={{ title: { minWidth: 0 }, body: { padding: 0 } }}
       title={<span className="preview-title" title={file.name}>{file.name}</span>}
-      extra={<Button aria-label="下载" href={downloadUrl} icon={<DownloadOutlined />}>下载</Button>}
+      extra={(
+        <Button
+          href={contentUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          download={file.name}
+          icon={<DownloadOutlined />}
+        >
+          下载
+        </Button>
+      )}
     >
       <PreviewErrorBoundary>
         <Suspense fallback={<div className="preview-status" role="status"><Spin />正在加载预览…</div>}>
-          <FilePreview file={file} contentUrl={fileContentUrl(provider, file.id)} />
+          <FilePreview file={file} contentUrl={contentUrl} />
         </Suspense>
       </PreviewErrorBoundary>
     </Drawer>

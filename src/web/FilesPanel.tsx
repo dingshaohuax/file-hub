@@ -4,6 +4,7 @@ import { useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import type { StorageFolder, StorageProviderInfo, StoredFile } from '../shared/storage';
 import { ApiRequestError, createFolder, deleteEntry, moveFile, renameFile, uploadFile } from './api';
+import { getSessionSignal } from './auth-session';
 import { DeleteEntryDialog, FolderBreadcrumb, MoveFileDialog, NewFolderDialog, RenameFileDialog } from './FileDialogs';
 import { FilePreviewDrawer } from './FilePreviewDrawer';
 import { FileTable, formatSize } from './FileTable';
@@ -52,7 +53,8 @@ export function FilesPanel({ provider, onBusyChange }: {
   const [actionResult, setActionResult] = useState<{ message: string; type: 'success' | 'error' }>();
   const [dragging, setDragging] = useState(false);
   const [dialog, setDialog] = useState<Dialog>();
-  const [previewFile, setPreviewFile] = useState<StoredFile>();
+  const [preview, setPreview] = useState<{ file: StoredFile; url: string }>();
+  const publicBaseUrl = provider.publicBaseUrl;
   const currentFolder = path.at(-1);
   const { page, status, error: listError, load } = useFolderPage(provider.id, currentFolder?.id);
   const loading = status === 'loading';
@@ -82,12 +84,16 @@ export function FilesPanel({ provider, onBusyChange }: {
 
   async function write(action: () => Promise<unknown>, message?: string) {
     if (!startWrite()) return false;
+    const sessionSignal = getSessionSignal();
     try {
       await action();
+      if (sessionSignal.aborted) return false;
       await load();
+      if (sessionSignal.aborted) return false;
       if (message) setActionResult({ message, type: 'success' });
       return true;
     } catch (error) {
+      if (sessionSignal.aborted) return false;
       if (error instanceof ApiRequestError && error.code === 'move_incomplete') await load();
       throw error;
     } finally {
@@ -105,17 +111,39 @@ export function FilesPanel({ provider, onBusyChange }: {
     return saved;
   }
 
-  async function copyPublicLink(file: StoredFile) {
-    if (!provider.publicBaseUrl) return;
+  function fileUrl(file: StoredFile) {
     const segments = file.id.split('/');
-    if (segments.some((segment) => segment === '.' || segment === '..')) {
+    if (!publicBaseUrl || segments.some((segment) => segment === '.' || segment === '..')) {
       void messageApi.warning('该文件路径无法生成 R2 直链。');
       return;
     }
+    return `${publicBaseUrl}/${segments.map(encodeURIComponent).join('/')}`;
+  }
+
+  function openPreview(file: StoredFile) {
+    const url = fileUrl(file);
+    if (url) setPreview({ file, url });
+  }
+
+  function downloadFile(file: StoredFile) {
+    const url = fileUrl(file);
+    if (!url) return;
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.download = file.name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+  }
+
+  async function copyPublicLink(file: StoredFile) {
+    const url = fileUrl(file);
+    if (!url) return;
 
     try {
-      const path = segments.map(encodeURIComponent).join('/');
-      await navigator.clipboard.writeText(`${provider.publicBaseUrl}/${path}`);
+      await navigator.clipboard.writeText(url);
       void messageApi.success('已复制直链');
     } catch {
       void messageApi.error('复制链接失败，请重试。');
@@ -124,6 +152,7 @@ export function FilesPanel({ provider, onBusyChange }: {
 
   async function handleUpload(files: File[], target = currentFolder, skipped: string[] = []) {
     if ((!files.length && !skipped.length) || !startWrite()) return;
+    const sessionSignal = getSessionSignal();
     const destination = target?.name ?? '根目录';
     const errors = [...skipped];
     let succeeded = 0;
@@ -131,6 +160,7 @@ export function FilesPanel({ provider, onBusyChange }: {
 
     try {
       for (const [index, file] of files.entries()) {
+        if (sessionSignal.aborted) return;
         setUploadStatus(`正在上传 ${index + 1} / ${files.length} · ${file.name}`);
         if (provider.maxUploadBytes !== undefined && file.size > provider.maxUploadBytes) {
           errors.push(`${file.name}：超过单文件 ${formatSize(provider.maxUploadBytes)} 的上限。`);
@@ -144,7 +174,9 @@ export function FilesPanel({ provider, onBusyChange }: {
           errors.push(`${file.name}：${errorMessage(error)}`);
         }
       }
+      if (sessionSignal.aborted) return;
       if (succeeded && target?.id === currentFolder?.id) await load();
+      if (sessionSignal.aborted) return;
       setUploadResult({ succeeded, errors, destination });
     } finally {
       setUploadStatus('');
@@ -275,14 +307,14 @@ export function FilesPanel({ provider, onBusyChange }: {
         {listError && <Alert className="list-error" type="error" showIcon title={listError} />}
         {(!listError || page) && (
           <FileTable
-            provider={provider.id}
             files={page?.files ?? []}
             folders={page?.folders ?? []}
             loading={loading}
             disabled={busy}
             onOpenFolder={(folder) => navigate([...path, folder])}
-            onPreview={setPreviewFile}
-            onCopyPublicLink={provider.publicBaseUrl ? (file) => void copyPublicLink(file) : undefined}
+            onPreview={publicBaseUrl ? openPreview : undefined}
+            onDownload={publicBaseUrl ? downloadFile : undefined}
+            onCopyPublicLink={publicBaseUrl ? (file) => void copyPublicLink(file) : undefined}
             onRename={(file) => setDialog({ type: 'rename', file })}
             onChooseDestination={(file) => setDialog({ type: 'move', file })}
             onDelete={(entry, kind) => setDialog({ type: 'delete', entry, kind })}
@@ -323,12 +355,12 @@ export function FilesPanel({ provider, onBusyChange }: {
           write(() => deleteEntry(provider.id, dialog.entry.id, dialog.kind), `已删除「${dialog.entry.name}」`)
         )} />
       )}
-      {previewFile && (
+      {preview && (
         <FilePreviewDrawer
-          key={previewFile.id}
-          file={previewFile}
-          provider={provider.id}
-          onClose={() => setPreviewFile(undefined)}
+          key={preview.file.id}
+          file={preview.file}
+          contentUrl={preview.url}
+          onClose={() => setPreview(undefined)}
         />
       )}
     </>

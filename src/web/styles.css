@@ -48,6 +48,11 @@ button { font: inherit; }
   font-size: 18px;
 }
 
+.login-title { display: flex; align-items: center; gap: 11px; }
+.login-form { margin-top: 23px; }
+.login-error { margin-bottom: 16px; }
+.session-check { display: grid; place-content: center; min-height: 100dvh; padding: 24px; }
+
 .storage-nav { margin-top: 28px; }
 
 .storage-nav h2 {
@@ -131,6 +136,7 @@ button { font: inherit; }
 .topbar-icon { color: #757195; font-size: 16px; }
 .topbar-divider { color: #858aa0; font-size: 10px; }
 .topbar strong { color: #383b53; font-weight: 650; }
+.logout-button { margin-inline-start: auto; flex: none; }
 
 .content {
   max-width: 1320px;

@@ -5,6 +5,8 @@ import type {
   StorageProvidersResponse,
   UploadResponse,
 } from '../shared/storage';
+import type { LoginResponse, SessionResponse } from '../shared/auth';
+import { clearSession, getSession, getSessionSignal } from './auth-session';
 
 export class ApiRequestError extends Error {
   constructor(message: string, readonly code?: string) {
@@ -12,8 +14,7 @@ export class ApiRequestError extends Error {
   }
 }
 
-async function fetchApi(path: string, options?: RequestInit) {
-  const response = await fetch(path, options);
+async function checkResponse(response: Response) {
   if (!response.ok) {
     const payload: ApiError | null = await response.json().catch(() => null);
     throw new ApiRequestError(payload?.error?.message ?? `请求失败（HTTP ${response.status}）`, payload?.error?.code);
@@ -21,8 +22,28 @@ async function fetchApi(path: string, options?: RequestInit) {
   return response;
 }
 
+async function authenticatedFetch(path: string, options?: RequestInit) {
+  const url = new URL(path, window.location.href);
+  if (url.origin !== window.location.origin || !url.pathname.startsWith('/api/')) {
+    throw new ApiRequestError('请求地址无效。');
+  }
+  const session = getSession();
+  if (!session || session.expiresAt <= Date.now()) {
+    if (session) clearSession(session.token);
+    throw new ApiRequestError('请重新登录。', 'unauthorized');
+  }
+
+  const headers = new Headers(options?.headers);
+  headers.set('Authorization', `Bearer ${session.token}`);
+  const sessionSignal = getSessionSignal();
+  const signal = options?.signal ? AbortSignal.any([options.signal, sessionSignal]) : sessionSignal;
+  const response = await fetch(url, { ...options, headers, signal, cache: 'no-store', redirect: 'error' });
+  if (response.status === 401) clearSession(session.token);
+  return checkResponse(response);
+}
+
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetchApi(path, options);
+  const response = await authenticatedFetch(path, options);
   return response.json();
 }
 
@@ -36,6 +57,20 @@ function jsonPost(body: object): RequestInit {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   };
+}
+
+export async function login(password: string, signal: AbortSignal): Promise<LoginResponse> {
+  const response = await fetch('/api/auth/login', {
+    ...jsonPost({ password }),
+    signal,
+    cache: 'no-store',
+    redirect: 'error',
+  });
+  return (await checkResponse(response)).json();
+}
+
+export function validateSession(signal: AbortSignal) {
+  return request<SessionResponse>('/api/auth/session', { signal });
 }
 
 export function listProviders(signal: AbortSignal) {
@@ -70,13 +105,7 @@ export function renameFile(provider: string, id: string, name: string) {
   return request<UploadResponse>(`${providerPath(provider)}/files/rename`, jsonPost({ id, name }));
 }
 
-export function fileContentUrl(provider: string, id: string, download = false) {
-  const query = new URLSearchParams({ id });
-  if (download) query.set('download', '1');
-  return `${providerPath(provider)}/files/content?${query}`;
-}
-
 export async function deleteEntry(provider: string, id: string, kind: 'file' | 'folder') {
   const path = kind === 'file' ? 'files' : 'folders';
-  await fetchApi(`${providerPath(provider)}/${path}?${new URLSearchParams({ id })}`, { method: 'DELETE' });
+  await authenticatedFetch(`${providerPath(provider)}/${path}?${new URLSearchParams({ id })}`, { method: 'DELETE' });
 }

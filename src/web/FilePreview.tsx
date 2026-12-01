@@ -15,12 +15,10 @@ const DocumentViewer = lazy(async () => {
 const MAX_BUFFERED_MIB = 20;
 const MAX_BUFFERED_BYTES = MAX_BUFFERED_MIB * 1024 * 1024;
 const tooLarge = `文件超过 ${MAX_BUFFERED_MIB} MiB，可以下载后查看。`;
-const readError = '无法读取预览，可以下载文件后查看。';
-const renderError = '文件预览加载失败，可以下载后查看。';
-const documentTypes = new Set([
-  'bmp', 'csv', 'docx', 'gif', 'jpeg', 'jpg', 'json', 'pdf', 'png', 'pptx',
-  'tsv', 'txt', 'webp', 'xlsx',
-]);
+const readError = '无法读取预览，可以下载原文件查看。';
+const renderError = '文件预览加载失败，可以下载原文件查看。';
+const imageTypes = new Set(['bmp', 'gif', 'jpeg', 'jpg', 'png', 'webp']);
+const documentTypes = new Set(['csv', 'docx', 'json', 'pdf', 'pptx', 'tsv', 'txt', 'xlsx']);
 const plainTextTypes = new Set(['log', 'md', 'markdown', 'text']);
 const audioTypes = new Set(['aac', 'flac', 'm4a', 'mp3', 'oga', 'ogg', 'opus', 'wav']);
 const videoTypes = new Set(['m4v', 'mov', 'mp4', 'ogv', 'webm']);
@@ -37,11 +35,6 @@ const viewerOptions: ViewerOptions = {
     renderAltChunks: false,
   },
 };
-
-function sameOriginUrl(value: string) {
-  const url = new URL(value, window.location.href);
-  return url.origin === window.location.origin ? url.href : undefined;
-}
 
 function LoadingPreview() {
   return <div className="preview-status" role="status"><Spin />正在加载预览…</div>;
@@ -64,7 +57,13 @@ class PreviewRendererBoundary extends Component<{ children: ReactNode }, { faile
 }
 
 async function readPreview(url: string, signal: AbortSignal) {
-  const response = await fetch(url, { credentials: 'same-origin', redirect: 'error', signal });
+  const response = await fetch(url, {
+    credentials: 'omit',
+    redirect: 'error',
+    cache: 'no-store',
+    referrerPolicy: 'no-referrer',
+    signal,
+  });
   if (!response.ok) throw new Error(readError);
   if (Number(response.headers.get('Content-Length')) > MAX_BUFFERED_BYTES) {
     await response.body?.cancel();
@@ -137,6 +136,23 @@ function BufferedPreview({ url, file, extension }: { url: string; file: StoredFi
   );
 }
 
+function ImagePreview({ url, name }: { url: string; name: string }) {
+  const [failed, setFailed] = useState(false);
+  if (failed) return <PreviewNotice message={renderError} danger />;
+
+  return (
+    <div className="preview-media">
+      <img
+        src={url}
+        alt={name}
+        referrerPolicy="no-referrer"
+        style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
+        onError={() => setFailed(true)}
+      />
+    </div>
+  );
+}
+
 function MediaPreview({ url, kind }: { url: string; kind: 'audio' | 'video' }) {
   const [failed, setFailed] = useState(false);
   if (failed) return <PreviewNotice message={renderError} danger />;
@@ -155,16 +171,16 @@ function MediaPreview({ url, kind }: { url: string; kind: 'audio' | 'video' }) {
   );
 }
 
-function PreviewContent({ file, url }: { file: StoredFile; url?: string }) {
-  if (!url) return <PreviewNotice message={readError} danger />;
-
+function PreviewContent({ file, url }: { file: StoredFile; url: string }) {
   const extension = /\.([a-z0-9]+)$/i.exec(file.name)?.[1]?.toLowerCase() ?? '';
   if (audioTypes.has(extension)) return <MediaPreview url={url} kind="audio" />;
   if (videoTypes.has(extension)) return <MediaPreview url={url} kind="video" />;
 
-  if (plainTextTypes.has(extension) || documentTypes.has(extension)) {
+  const image = imageTypes.has(extension);
+  if (image || plainTextTypes.has(extension) || documentTypes.has(extension)) {
     if (file.size > MAX_BUFFERED_BYTES) return <PreviewNotice message={tooLarge} />;
     if (file.size === 0) return <PreviewNotice message="文件为空，可以下载原文件。" />;
+    if (image) return <ImagePreview url={url} name={file.name} />;
     const renderType = plainTextTypes.has(extension) ? 'txt' : extension;
     return <BufferedPreview file={file} url={url} extension={renderType} />;
   }
@@ -176,5 +192,5 @@ export default function FilePreview({ file, contentUrl }: {
   file: StoredFile;
   contentUrl: string;
 }) {
-  return <PreviewContent key={contentUrl} file={file} url={sameOriginUrl(contentUrl)} />;
+  return <PreviewContent key={contentUrl} file={file} url={contentUrl} />;
 }

@@ -14,7 +14,6 @@ import type { MenuProps } from 'antd';
 import { useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import type { StorageFolder, StoredFile } from '../shared/storage';
-import { fileContentUrl } from './api';
 
 const sizeUnits = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
 const sizeFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
@@ -45,23 +44,14 @@ function EntryMenu({ name, items, disabled }: {
   );
 }
 
-function downloadFile(provider: string, file: StoredFile) {
-  const link = document.createElement('a');
-  link.href = fileContentUrl(provider, file.id, true);
-  link.download = file.name;
-  document.body.append(link);
-  link.click();
-  link.remove();
-}
-
 interface FileTableProps {
-  provider: string;
   files: StoredFile[];
   folders: StorageFolder[];
   loading: boolean;
   disabled: boolean;
   onOpenFolder: (folder: StorageFolder) => void;
-  onPreview: (file: StoredFile) => void;
+  onPreview?: (file: StoredFile) => void;
+  onDownload?: (file: StoredFile) => void;
   onCopyPublicLink?: (file: StoredFile) => void;
   onRename: (file: StoredFile) => void;
   onChooseDestination: (file: StoredFile) => void;
@@ -71,8 +61,8 @@ interface FileTableProps {
 }
 
 export function FileTable({
-  provider, files, folders, loading, disabled,
-  onOpenFolder, onPreview, onCopyPublicLink, onRename, onChooseDestination, onDelete, onUploadTo, onMoveTo,
+  files, folders, loading, disabled,
+  onOpenFolder, onPreview, onDownload, onCopyPublicLink, onRename, onChooseDestination, onDelete, onUploadTo, onMoveTo,
 }: FileTableProps) {
   const draggedFile = useRef<StoredFile | null>(null);
   const [dropTarget, setDropTarget] = useState<string>();
@@ -148,11 +138,15 @@ export function FileTable({
           {files.map((file) => {
             const uploadedAt = dateFormat.format(new Date(file.uploadedAt));
             const items: MenuProps['items'] = [
-              { key: 'preview', label: '预览', icon: <EyeOutlined />, onClick: () => onPreview(file) },
+              ...(onPreview ? [
+                { key: 'preview', label: '预览', icon: <EyeOutlined />, onClick: () => onPreview(file) },
+              ] : []),
               ...(onCopyPublicLink ? [
                 { key: 'copy-public-link', label: '复制直链', icon: <GlobalOutlined />, onClick: () => onCopyPublicLink(file) },
               ] : []),
-              { key: 'download', label: '下载', icon: <DownloadOutlined />, onClick: () => downloadFile(provider, file) },
+              ...(onDownload ? [
+                { key: 'download', label: '下载', icon: <DownloadOutlined />, onClick: () => onDownload(file) },
+              ] : []),
               { key: 'rename', label: '重命名', icon: <EditOutlined />, onClick: () => onRename(file) },
               { key: 'move', label: '移动到', icon: <FolderOpenOutlined />, onClick: () => onChooseDestination(file) },
               { key: 'delete', label: '删除', icon: <DeleteOutlined />, danger: true, onClick: () => onDelete(file, 'file') },
@@ -172,7 +166,7 @@ export function FileTable({
                 onDragEnd={endDrag}
               >
                 <td>
-                  <button type="button" className="entry-name" title={file.name} aria-label={file.name} disabled={disabled} onClick={() => onPreview(file)}>
+                  <button type="button" className="entry-name" title={file.name} aria-label={file.name} disabled={disabled || !onPreview} onClick={() => onPreview?.(file)}>
                     <span className="file-glyph" aria-hidden="true"><FileOutlined /></span>
                     <span className="file-name-details">
                       <span className="file-name">{file.name}</span>
