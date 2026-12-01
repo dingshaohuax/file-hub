@@ -144,8 +144,36 @@ button { font: inherit; }
   padding: 36px clamp(24px, 4vw, 56px) 51px;
 }
 
-.page-heading { margin-bottom: 25px; }
+.page-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 25px; }
 .page-heading h1 { margin: 0; font-size: clamp(27px, 3vw, 35px); line-height: 1.25; letter-spacing: -.046em; }
+.page-heading button { flex: none; }
+
+.api-guide { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; color: #50576f; line-height: 1.65; }
+.api-guide h2 { margin: 0; color: #272a40; font-size: 15px; }
+.api-guide p { margin: 0; }
+.api-guide section > p { margin-top: 6px; }
+.api-guide-address {
+  display: grid;
+  gap: 3px;
+  padding: 9px 12px;
+  border: 1px solid #e4e7f0;
+  border-radius: 8px;
+  background: #f8f9fc;
+}
+.api-guide-address span { font-size: 12px; font-weight: 600; }
+.api-guide code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; overflow-wrap: anywhere; }
+.api-guide :is(p, .api-guide-address) code { color: #4f41b2; }
+.api-guide-example-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.api-guide pre {
+  margin: 9px 0 0;
+  padding: 12px;
+  border: 1px solid #e4e7f0;
+  border-radius: 8px;
+  background: #f8f9fc;
+  color: #303449;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
 
 .upload-area {
   position: relative;

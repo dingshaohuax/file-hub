@@ -1,4 +1,5 @@
 import {
+  ApiOutlined,
   AppstoreOutlined,
   CloudOutlined,
   DatabaseOutlined,
@@ -12,6 +13,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { LoginResponse } from '../shared/auth';
 import type { StorageProviderInfo } from '../shared/storage';
 import { ApiRequestError, listProviders, login, validateSession } from './api';
+import { ApiAccessGuide } from './ApiAccessGuide';
 import { clearSession, getSession, saveSession, subscribeToSession } from './auth-session';
 import { FilesPanel } from './FilesPanel';
 import { errorMessage } from './useFolderPage';
@@ -132,6 +134,7 @@ function StorageWorkspace() {
   const [providerError, setProviderError] = useState('');
   const [retry, setRetry] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [showApiGuide, setShowApiGuide] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -191,7 +194,12 @@ function StorageWorkspace() {
           <Button className="logout-button" type="text" icon={<LogoutOutlined />} onClick={() => clearSession()}>退出登录</Button>
         </header>
         <main className="content">
-          <div className="page-heading"><h1>文件管理</h1></div>
+          <div className="page-heading">
+            <h1>文件管理</h1>
+            <Button icon={<ApiOutlined />} aria-haspopup="dialog" onClick={() => setShowApiGuide(true)}>
+              API 接入说明
+            </Button>
+          </div>
           {providerError ? (
             <Alert
               showIcon
@@ -215,6 +223,7 @@ function StorageWorkspace() {
           )}
         </main>
       </div>
+      <ApiAccessGuide open={showApiGuide} onClose={() => setShowApiGuide(false)} />
     </div>
   );
 }
