@@ -1,0 +1,27 @@
+.preview-title {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-document,
+.preview-media {
+  height: 100%;
+  min-height: 0;
+  background: #f7f8fb;
+}
+
+.preview-status,
+.preview-media {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+}
+
+.preview-status { min-height: 160px; }
+
+.preview-media audio { width: min(100%, 540px); }
+.preview-media video { display: block; max-width: 100%; max-height: 100%; }

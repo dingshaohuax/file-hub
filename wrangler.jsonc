@@ -1,0 +1,17 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "file-hub",
+  "main": "src/worker/index.ts",
+  "compatibility_date": "2026-11-30",
+  "assets": {
+    "binding": "ASSETS",
+    "run_worker_first": true
+  },
+  "r2_buckets": [
+    {
+      "binding": "FILES",
+      "bucket_name": "file-hub",
+      "remote": true
+    }
+  ]
+}
