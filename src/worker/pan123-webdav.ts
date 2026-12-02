@@ -217,7 +217,14 @@ export class Pan123WebDav implements StorageAdapter {
   }
 
   async getDownloadRedirect(id: string, rangeHeader?: string) {
-    return this.downloadRedirect(await this.requireFile(id), rangeHeader);
+    if (!rangeHeader) return this.downloadRedirect(id);
+
+    const entry = await this.requireFile(id);
+    const range = resolveRange(rangeHeader, toFile(entry).size);
+    const headers = new Headers({ Range: `bytes=${range.start}-${range.end}` });
+    const tag = etag(entry);
+    if (tag) headers.set('If-Match', tag);
+    return this.downloadRedirect(entry.id, headers);
   }
 
   async openShareLink(id: string, revision: string) {
@@ -225,20 +232,14 @@ export class Pan123WebDav implements StorageAdapter {
     if (await shareRevision(entry) !== revision) {
       throw new RequestError(403, 'share_file_changed', '文件已变更，需要分享者重新分享。');
     }
-    const target = await this.downloadRedirect(entry);
+    const tag = etag(entry);
+    const target = await this.downloadRedirect(entry.id, tag ? { 'If-Match': tag } : undefined);
     if (target) return target;
     throw new RequestError(503, 'pan123_share_unavailable', '123 网盘暂未返回此文件的下载地址。');
   }
 
-  private async downloadRedirect(entry: DavEntry, rangeHeader?: string) {
-    const url = this.url(entry.id, false);
-    const headers = new Headers();
-    const tag = etag(entry);
-    if (tag) headers.set('If-Match', tag);
-    if (rangeHeader) {
-      const range = resolveRange(rangeHeader, toFile(entry).size);
-      headers.set('Range', `bytes=${range.start}-${range.end}`);
-    }
+  private async downloadRedirect(id: string, headers?: HeadersInit) {
+    const url = this.url(id, false);
     const response = await this.request(url, { headers });
     if (redirectStatuses.includes(response.status)) {
       const target = await this.readRedirect(response, url);

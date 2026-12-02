@@ -65,7 +65,7 @@ async function signIn() {
   return (await response.json()).token;
 }
 
-function resource(href, { folder = false, size = 5 } = {}) {
+function resource(href, { folder = false, size = 5, etag } = {}) {
   return `<d:response>
     <d:href>${href}</d:href>
     <d:propstat>
@@ -73,6 +73,7 @@ function resource(href, { folder = false, size = 5 } = {}) {
         <d:resourcetype>${folder ? '<d:collection/>' : ''}</d:resourcetype>
         <d:getlastmodified>${modifiedAt}</d:getlastmodified>
         <d:getcontentlength>${size}</d:getcontentlength>
+        ${etag ? `<d:getetag>${etag}</d:getetag>` : ''}
       </d:prop>
       <d:status>HTTP/1.1 200 OK</d:status>
     </d:propstat>
@@ -293,19 +294,22 @@ test('scopes private tickets to one file and chooses a direct redirect or reques
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const filename = 'private content.txt';
   const filePath = `${endpoint.pathname}${encodeURIComponent(filename)}`;
-  const davRanges = [];
+  const etag = '"private-fixture-version"';
+  const davRequests = [];
   let redirects = true;
+  let missingFile = false;
   let cdnRequests = 0;
   const fetchDav = mockDav(t, ({ url, method, headers, redirect }) => {
     assert.equal(redirect, 'manual');
     if (url.origin === endpoint.origin) {
       assert.equal(url.pathname, filePath);
+      davRequests.push({ method, range: headers.get('Range'), ifMatch: headers.get('If-Match') });
       if (method === 'PROPFIND') {
         assert.equal(headers.get('Depth'), '0');
-        return propertyResponse(resource(filePath));
+        return propertyResponse(resource(filePath, { etag }));
       }
       assert.equal(method, 'GET');
-      davRanges.push(headers.get('Range'));
+      if (missingFile) return new Response(null, { status: 404 });
       return redirects
         ? new Response(null, { status: 302, headers: { Location: downloadUrl } })
         : new Response('hello', { headers: { 'Content-Length': '5', 'Content-Type': 'text/plain' } });
@@ -360,17 +364,24 @@ test('scopes private tickets to one file and chooses a direct redirect or reques
   assert.equal((await request(`/private-content/123pan?ticket=${token}`)).status, 403);
   assert.equal(fetchDav.mock.callCount(), 0);
 
+  const ordinaryGet = { method: 'GET', range: null, ifMatch: null };
   const directPreview = await request(link);
+  assert.deepEqual(davRequests.splice(0), [ordinaryGet]);
   url.searchParams.set('id', 'other.txt');
   url.searchParams.set('download', '1');
-  const directDownload = await request(`${url.pathname}${url.search}`, { headers: { Range: 'bytes=-3' } });
-  for (const direct of [directPreview, directDownload]) {
+  const directDownload = await request(`${url.pathname}${url.search}`);
+  assert.deepEqual(davRequests.splice(0), [ordinaryGet]);
+  const rangedDownload = await request(`${url.pathname}${url.search}`, { headers: { Range: 'bytes=-3' } });
+  assert.deepEqual(davRequests.splice(0), [
+    { method: 'PROPFIND', range: null, ifMatch: null },
+    { method: 'GET', range: 'bytes=2-4', ifMatch: etag },
+  ]);
+  for (const direct of [directPreview, directDownload, rangedDownload]) {
     assert.equal(direct.status, 302);
     assert.equal(direct.headers.get('Location'), downloadUrl);
     assert.ok(direct.headers.get('Cache-Control').split(/,\s*/).includes('no-store'));
     assert.equal(direct.headers.get('Referrer-Policy'), 'no-referrer');
   }
-  assert.deepEqual(davRanges, [null, 'bytes=2-4']);
   assert.equal(cdnRequests, 0);
 
   const callsBeforeInvalidRange = fetchDav.mock.callCount();
@@ -402,6 +413,14 @@ test('scopes private tickets to one file and chooses a direct redirect or reques
   assert.equal(await autoProxy.text(), 'hello');
   assert.equal(cdnRequests, 2);
 
+  missingFile = true;
+  const callsBeforeMissingFile = fetchDav.mock.callCount();
+  const missing = await request(link);
+  assert.equal(missing.status, 404);
+  assert.equal((await missing.json()).error.code, 'file_not_found');
+  assert.equal(fetchDav.mock.callCount(), callsBeforeMissingFile + 1);
+  assert.deepEqual(davRequests.at(-1), ordinaryGet);
+
   const callsBeforeExpiry = fetchDav.mock.callCount();
   t.mock.timers.tick(16 * 60 * 1000);
   assert.equal((await request(link)).status, 403);
@@ -415,6 +434,7 @@ test('only published paths permanently redirect to the approved 123 cloud downlo
   const encodedPath = id.split('/').map(encodeURIComponent).join('/');
   const expectedPath = `/123pan/${encodedPath}`;
   const davPath = `${endpoint.pathname}${encodedPath}`;
+  const etag = '"share-fixture-version"';
   let location = downloadUrl;
   let size = 5;
   const fetchDav = mockDav(t, ({ url, method, headers, redirect }) => {
@@ -422,9 +442,10 @@ test('only published paths permanently redirect to the approved 123 cloud downlo
     assert.equal(redirect, 'manual');
     if (method === 'PROPFIND') {
       assert.equal(headers.get('Depth'), '0');
-      return propertyResponse(resource(davPath, { size }));
+      return propertyResponse(resource(davPath, { size, etag }));
     }
     assert.equal(method, 'GET');
+    assert.equal(headers.get('If-Match'), etag);
     return new Response(null, { status: 302, headers: { Location: location } });
   });
 
