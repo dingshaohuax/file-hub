@@ -1,6 +1,8 @@
+import { pan123Path, storageGuideSegment } from '../../shared/paths';
+
 export const storageRoutes = [
-  { providerId: 'r2', name: 'Cloudflare R2', path: '/r2', guidePath: '/r2/api-access-guide' },
-  { providerId: '123pan', name: '123 网盘', path: '/123pan', guidePath: '/123pan/api-access-guide' },
+  { providerId: 'r2', name: 'Cloudflare R2', path: '/r2', guidePath: `/r2/${storageGuideSegment}` },
+  { providerId: '123pan', name: '123 网盘', path: pan123Path, guidePath: `${pan123Path}/${storageGuideSegment}` },
 ] as const;
 
 export type StorageRoute = (typeof storageRoutes)[number];

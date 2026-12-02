@@ -7,6 +7,7 @@ import type {
 } from '../shared/storage';
 import type { LoginResponse, SessionResponse } from '../shared/auth';
 import type { GuestOperationsSettings } from '../shared/guest-operations';
+import { isPan123PagePath, pan123SharePath } from '../shared/paths';
 import { clearSession, getSession, getSessionSignal } from './auth-session';
 
 export class ApiRequestError extends Error {
@@ -108,13 +109,10 @@ export async function createPan123ShareLink(id: string, signal: AbortSignal) {
   const response = await request<{ url?: unknown } | null>(
     '/api/123pan/files/share-link', { ...jsonRequest({ id }), signal },
   );
-  const path = response?.url;
-  const prefix = '/share/123pan/';
-  if (typeof path === 'string' && path.startsWith(prefix) && !path.includes('?') && !path.includes('#')) {
+  const path = pan123SharePath(id);
+  if (response?.url === path && !isPan123PagePath(path)) {
     const url = new URL(path, window.location.origin);
-    if (url.origin === window.location.origin && url.pathname.startsWith(prefix) && url.pathname.length > prefix.length) {
-      return { url };
-    }
+    if (url.origin === window.location.origin && url.pathname === path) return { url };
   }
   throw new ApiRequestError('分享直链无效，请重试。');
 }

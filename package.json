@@ -18,6 +18,7 @@
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.4",
+    "@file-viewer/core": "3.3.7",
     "@file-viewer/preset-standard": "3.3.7",
     "@file-viewer/react": "3.3.7",
     "@xmldom/xmldom": "^0.9.12",

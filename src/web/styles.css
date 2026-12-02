@@ -34,6 +34,7 @@ button { font: inherit; }
   color: #24243b;
   font-size: 21px;
   letter-spacing: -.045em;
+  text-decoration: none;
 }
 
 .brand-icon {
@@ -144,6 +145,11 @@ button { font: inherit; }
 .page-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 25px; }
 .page-heading h1 { margin: 0; font-size: clamp(27px, 3vw, 35px); line-height: 1.25; letter-spacing: -.046em; }
 .page-heading button { flex: none; }
+
+.storage-page-heading { flex-wrap: wrap; }
+.storage-page-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+.guest-operations-control { display: flex; align-items: center; gap: 8px; color: #464c64; font-size: 13px; }
+.guest-operations-control > span { white-space: nowrap; }
 
 .upload-area {
   position: relative;

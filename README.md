@@ -54,7 +54,7 @@ pnpm run deploy --secrets-file /path/to/file-hub-secrets.json
 
 Cloudflare R2 的文件管理页位于 `/r2`，123 网盘位于 `/123pan`。访问 `/` 会跳转到首个可用的存储空间。未登录时会前往 `/login`，登录后返回原页面。浏览器保存 24 小时有效的令牌，并通过 `Authorization: Bearer <token>` 访问管理 API。退出登录会清除当前浏览器保存的会话并返回登录页。[Cloudflare 部署文档](https://developers.cloudflare.com/workers/vite-plugin/tutorial/) · [Secrets 配置](https://developers.cloudflare.com/workers/configuration/secrets/)
 
-登录后可在文件管理页打开对应的「API 接入说明」。R2 使用 `/r2/api-access-guide`，123 网盘使用 `/123pan/api-access-guide`。
+登录后可在文件管理页打开对应的「API 接入说明」。R2 使用 `/r2/guide`，123 网盘使用 `/123pan/guide`。
 
 ## R2 公开直链
 
@@ -78,7 +78,7 @@ PAN123_WEBDAV_PASSWORD="生成的应用密码"
 
 123 网盘支持浏览目录、上传、预览、下载、新建文件夹、移动和重命名文件，以及删除文件和空文件夹。目录内容一次性加载，单个文件上传上限为 50 MiB。预览和下载通过 File Hub 使用 15 分钟内有效的同源链接，并受当前登录会话到期时间限制。
 
-在 `/123pan` 的文件菜单选择「复制分享直链」。分享地址保留 `file-hub` 下的相对路径和文件名，例如 `/share/123pan/reports/report.pdf`。Worker 把主动分享的文件记录保存在 Durable Object 中，链接没有自动到期时间。收件人打开地址后，Worker 核对分享记录和文件状态，再通过 HTTP 302 跳转到 123 网盘当前的下载地址。文件移动、重命名或内容变更后，需要重新分享。
+在 `/123pan` 的文件菜单选择「复制链接」。分享地址保留 `file-hub` 下的相对路径和文件名，例如 `/123pan/reports/report.pdf`。Worker 把主动分享的文件记录保存在 Durable Object 中，链接没有自动到期时间。收件人打开地址后，Worker 核对分享记录和文件状态，再通过 HTTP 302 跳转到 123 网盘当前的下载地址。文件移动、重命名或内容变更后，需要重新分享。`/123pan/guide` 用于显示 API 接入说明，根目录下名为 `guide` 的文件需重命名或移到子目录后再分享。
 
 ## 文件与存储接口
 
@@ -102,7 +102,7 @@ PAN123_WEBDAV_PASSWORD="生成的应用密码"
 | `POST` | `/api/:provider/files/rename` | 在当前目录重命名文件，JSON 请求体包含文件 `id` 和新名称 `name` |
 | `GET` | `/api/:provider/files/content` | 按 `id` 读取文件，可用 `download=1` 下载，支持单段 `Range` 请求 |
 | `POST` | `/api/123pan/files/share-link` | 管理员提交文件 `id`，保存分享记录并获取相对分享地址 `url` |
-| `GET` | `/share/123pan/<文件路径>` | 匿名访问已分享的单个文件，返回 302 |
+| `GET` | `/123pan/<文件路径>` | 匿名访问已分享的单个文件，返回 302 |
 | `DELETE` | `/api/:provider/files` | 按 `id` 删除文件 |
 | `DELETE` | `/api/:provider/folders` | 按 `id` 删除空文件夹 |
 
@@ -110,7 +110,7 @@ PAN123_WEBDAV_PASSWORD="生成的应用密码"
 
 ## 免登录操作
 
-管理员可在各自的「API 接入说明」中开启或关闭免登录操作。R2 和 123 网盘的开关分别持久保存，初始值均为关闭。原有的 `/api/settings/guest-operations` 仍对应 R2。
+管理员可在 R2 和 123 网盘的文件管理页切换「免登录操作」。两个开关分别持久保存，初始值均为关闭。原有的 `/api/settings/guest-operations` 仍对应 R2。
 
 开启某个存储空间的开关后，调用方可以携带 `Allow-Guest: true` 跨域调用该空间的文件上传和删除接口。
 

@@ -204,7 +204,7 @@ export function FilesPanel({ provider, writeLocked, onBusyChange }: {
       if (signal.aborted) return;
       try {
         await navigator.clipboard.writeText(url.href);
-        if (!signal.aborted) void messageApi.success('已复制分享直链，链接不会自动过期。');
+        if (!signal.aborted) void messageApi.success('已复制链接，链接不会自动过期。');
       } catch {
         if (!signal.aborted) setShareLink(url.href);
       }

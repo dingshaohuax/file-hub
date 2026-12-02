@@ -8,7 +8,7 @@ import { ApiAccessGuidePage } from '../pages/api-access-guide-page';
 import { LoginPage } from '../pages/login-page';
 import { StoragePage } from '../pages/storage-page';
 import { errorMessage } from '../utils/error-message';
-import { storageGuidePath, storageRoutes } from './storage-paths';
+import { storageRoutes } from './storage-paths';
 
 const protectedRoutes = [
   { path: '/', title: '文件管理', element: <StoragePage /> },
@@ -18,16 +18,7 @@ const protectedRoutes = [
     title: `${provider.name} API 接入说明`,
     element: <ApiAccessGuidePage key={provider.providerId} provider={provider} />,
   })),
-  { path: '/api-access-guide', title: 'API 接入说明', element: <LegacyApiGuideRedirect /> },
 ];
-
-function LegacyApiGuideRedirect() {
-  const { search, state } = useLocation();
-  const destination = storageGuidePath(state?.storageProvider)
-    ?? storageGuidePath(new URLSearchParams(search).get('provider'))
-    ?? storageRoutes[0].guidePath;
-  return <Navigate to={destination} replace />;
-}
 
 export function AppRoutes() {
   const { pathname, search, state } = useLocation();
@@ -72,7 +63,6 @@ export function AppRoutes() {
   if (!session) {
     protectedPage = <Navigate to="/login" replace state={{
       returnTo: { pathname: currentRoute?.path ?? '/', search },
-      storageProvider: state?.storageProvider,
     }} />;
   } else if (session === verified) {
     protectedPage = <Outlet key={session.token} />;
@@ -107,7 +97,7 @@ export function AppRoutes() {
         {protectedRoutes.map(({ path, element }) => <Route key={path} path={path} element={element} />)}
       </Route>
       <Route path="/login" element={session
-        ? <Navigate to={returnTo} replace state={{ storageProvider: state?.storageProvider }} />
+        ? <Navigate to={returnTo} replace />
         : <LoginPage onLogin={handleLogin} />} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>

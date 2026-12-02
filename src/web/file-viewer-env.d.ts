@@ -1,1 +1,1 @@
-declare module 'virtual:file-viewer-renderers';
+/// <reference types="@file-viewer/vite-plugin/client" />

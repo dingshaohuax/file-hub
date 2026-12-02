@@ -365,7 +365,7 @@ test('only published paths permanently redirect to the approved 123 cloud downlo
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const id = '资料 & 附件/封面 100%.txt';
   const encodedPath = id.split('/').map(encodeURIComponent).join('/');
-  const expectedPath = `/share/123pan/${encodedPath}`;
+  const expectedPath = `/123pan/${encodedPath}`;
   const davPath = `${endpoint.pathname}${encodedPath}`;
   let location = downloadUrl;
   let size = 5;
@@ -462,6 +462,60 @@ test('only published paths permanently redirect to the approved 123 cloud downlo
   assert.equal(changed.status, 403);
   assert.equal((await changed.json()).error.code, 'share_file_changed');
   assert.equal(fetchDav.mock.callCount(), callsBeforeChange + 1);
+});
+
+test('serves the 123 cloud home and guide as app pages and reserves the top-level guide path', async (t) => {
+  const id = 'folder/guide';
+  const davPath = `${endpoint.pathname}${id}`;
+  const fetchDav = mockDav(t, ({ url, method, headers }) => {
+    assert.equal(url.pathname, davPath);
+    if (method === 'PROPFIND') {
+      assert.equal(headers.get('Depth'), '0');
+      return propertyResponse(resource(davPath));
+    }
+    assert.equal(method, 'GET');
+    return new Response(null, { status: 302, headers: { Location: downloadUrl } });
+  });
+  const html = '<!doctype html><title>File Hub</title><div id="root"></div>';
+  const assetFetch = t.mock.fn(async () => new Response(html, { headers: { 'Content-Type': 'text/html' } }));
+  const revisions = new Map();
+  const getByName = t.mock.fn(() => ({
+    async publish(fileId, revision) { revisions.set(fileId, revision); },
+    async getRevision(fileId) { return revisions.get(fileId) ?? null; },
+  }));
+  const env = { ...workerEnv, ASSETS: { fetch: assetFetch }, PAN123_SHARES: { getByName } };
+  const request = (path, options) => app.request(path, options, env);
+
+  const pages = ['/123pan', '/123pan/', '/123pan/guide', '/123pan/guide/', '/123pan/GuIdE', '/123pan/GUIDE/'];
+  for (const path of pages) {
+    const page = await request(path, { headers: { Accept: 'text/html' } });
+    assert.equal(page.status, 200, path);
+    assert.equal(page.headers.get('Content-Type'), 'text/html');
+    assert.equal(await page.text(), html);
+  }
+  assert.equal(assetFetch.mock.callCount(), pages.length);
+  assert.equal(getByName.mock.callCount(), 0);
+  assert.equal(fetchDav.mock.callCount(), 0);
+
+  const headers = { Authorization: `Bearer ${await signIn()}`, 'Content-Type': 'application/json' };
+  const publish = (fileId) => request('/api/123pan/files/share-link', {
+    method: 'POST', headers, body: JSON.stringify({ id: fileId }),
+  });
+  for (const reservedId of ['guide', 'GuIdE', 'GUIDE']) {
+    const reserved = await publish(reservedId);
+    assert.equal(reserved.status, 409);
+    assert.equal((await reserved.json()).error.code, 'share_path_reserved');
+  }
+  assert.equal(revisions.size, 0);
+  assert.equal(fetchDav.mock.callCount(), 0);
+
+  const published = await publish(id);
+  assert.equal(published.status, 201);
+  const { url } = await published.json();
+  assert.equal(url, '/123pan/folder/guide');
+  const downloaded = await request(url);
+  assert.equal(downloaded.status, 302);
+  assert.equal(downloaded.headers.get('Location'), downloadUrl);
 });
 
 test('enables guest upload and deletion independently for R2 and 123 cloud', async (t) => {
@@ -621,7 +675,7 @@ test('enables guest upload and deletion independently for R2 and 123 cloud', asy
   assert.equal(uploaded, false);
   assert.deepEqual(r2Deletes, [file]);
   const callsAfterDelete = fetchDav.mock.callCount();
-  const oldShare = await request(`/share/123pan/${encodeURIComponent(file)}`);
+  const oldShare = await request(`/123pan/${encodeURIComponent(file)}`);
   assert.equal(oldShare.status, 404);
   assert.equal((await oldShare.json()).error.code, 'share_not_found');
   assert.equal(fetchDav.mock.callCount(), callsAfterDelete);

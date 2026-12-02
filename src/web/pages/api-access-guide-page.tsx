@@ -3,7 +3,6 @@ import { Alert, Button, message } from 'antd';
 import { useEffect, useRef } from 'react';
 import { Link } from 'react-router';
 import { guestOperationHeader } from '../../shared/guest-operations';
-import { GuestOperationsSwitch } from '../components/guest-operations-switch';
 import type { StorageRoute } from '../routes/storage-paths';
 import './api-access-guide-page.css';
 
@@ -92,12 +91,9 @@ curl --fail-with-body -sS -X DELETE "$BASE_URL${filesPath}" \
         )}
 
         <section aria-labelledby="api-guide-guest">
-          <div className="api-guide-section-heading">
-            <h2 id="api-guide-guest">免登录操作</h2>
-            <GuestOperationsSwitch providerId={provider.providerId} labelId="api-guide-guest" descriptionId="api-guide-guest-description" />
-          </div>
-          <p id="api-guide-guest-description">
-            开启后，任何调用方都可带 <code>{guestOperationHeader}: true</code> 在当前存储空间上传或删除文件。
+          <h2 id="api-guide-guest">免登录操作</h2>
+          <p>
+            在文件管理页开启当前存储空间的「免登录操作」后，任何调用方都可带 <code>{guestOperationHeader}: true</code> 上传或删除文件。
           </p>
           <p>使用管理令牌可通过 <code>GET {settingsPath}</code> 查询此开关，通过 <code>PUT {settingsPath}</code> 提交带 <code>enabled</code> 的 JSON 对象更新设置。</p>
           <pre><code>{guestUploadExample}</code></pre>

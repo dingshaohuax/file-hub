@@ -1,5 +1,6 @@
 import type { Hono } from 'hono';
 import config from '../../../file-hub.config.json';
+import { isPan123PagePath, pan123Path, pan123SharePath } from '../../shared/paths';
 import type { CreateFolderResponse, FilePage, StorageProvidersResponse, UploadResponse } from '../../shared/storage';
 import { signContentLink, verifyContentLink } from '../auth';
 import type { WorkerEnv } from '../env';
@@ -11,7 +12,7 @@ import { fileContentResponse } from '../utils/file-content';
 import { readBoundedBody, readMutationBody, requireSameOrigin } from '../utils/request';
 
 const r2PublicBaseUrl = readR2PublicBaseUrl(config.r2PublicBaseUrl);
-const sharePathPrefix = '/share/123pan/';
+const sharePathPrefix = `${pan123Path}/`;
 
 export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
   app.get('/api/providers', (c) => {
@@ -106,14 +107,19 @@ export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
     requireSameOrigin(c.req.raw);
     const { id } = await readMutationBody(c.req.raw);
     const fileId = readEntryId(id);
+    if (isPan123PagePath(`${sharePathPrefix}${fileId}`)) {
+      throw new RequestError(409, 'share_path_reserved', '此路径用于 API 接入说明，请重命名文件或移动到子目录后分享。');
+    }
     const adapter = requirePan123ShareStorage(c.env);
     const shares = getPan123ShareStore(c.env);
     await shares.publish(fileId, await adapter.getShareRevision(fileId));
-    return c.json({ url: sharePath(fileId) }, 201);
+    return c.json({ url: pan123SharePath(fileId) }, 201);
   });
 
-  app.get(`${sharePathPrefix}*`, async (c) => {
-    const id = readSharePath(new URL(c.req.url).pathname);
+  app.get(`${sharePathPrefix}*`, async (c, next) => {
+    const pathname = new URL(c.req.url).pathname;
+    if (isPan123PagePath(pathname)) return next();
+    const id = readSharePath(pathname);
     const adapter = requirePan123ShareStorage(c.env);
     const shares = getPan123ShareStore(c.env);
     const revision = await shares.getRevision(id);
@@ -152,10 +158,6 @@ function requirePan123ShareStorage(env: WorkerEnv['Bindings']) {
   return adapter;
 }
 
-function sharePath(id: string) {
-  return sharePathPrefix + id.split('/').map(encodeURIComponent).join('/');
-}
-
 function missingShare() {
   return new RequestError(404, 'share_not_found', '分享文件不存在或尚未分享。');
 }
@@ -164,7 +166,7 @@ function readSharePath(pathname: string) {
   if (pathname.startsWith(sharePathPrefix)) {
     try {
       const id = pathname.slice(sharePathPrefix.length).split('/').map(decodeURIComponent).join('/');
-      if (id && id.length <= 4096 && sharePath(id) === pathname) return id;
+      if (id && id.length <= 4096 && pan123SharePath(id) === pathname) return id;
     } catch {
       // Invalid URL encoding is reported below.
     }

@@ -140,7 +140,7 @@ export function FileTable({
                 { key: 'copy-public-link', label: '复制直链', icon: <GlobalOutlined />, onClick: () => onCopyPublicLink(file) },
               ] : []),
               ...(onCopyShareLink ? [
-                { key: 'copy-share-link', label: '复制分享直链', icon: <GlobalOutlined />, onClick: () => onCopyShareLink(file) },
+                { key: 'copy-share-link', label: '复制链接', icon: <GlobalOutlined />, onClick: () => onCopyShareLink(file) },
               ] : []),
               ...(onDownload ? [
                 { key: 'download', label: '下载', icon: <DownloadOutlined />, onClick: () => onDownload(file) },

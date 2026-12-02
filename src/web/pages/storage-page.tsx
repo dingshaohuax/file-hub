@@ -14,8 +14,11 @@ import type { StorageProviderInfo } from '../../shared/storage';
 import { listProviders } from '../api';
 import { clearSession } from '../auth-session';
 import { FilesPanel } from '../components/files-panel';
+import { GuestOperationsSwitch } from '../components/guest-operations-switch';
 import { storageGuidePath, storagePath, storageRoutes } from '../routes/storage-paths';
 import { errorMessage } from '../utils/error-message';
+
+const guestOperationsDescription = '开启后，任何调用方都可免登录上传或删除当前存储空间的文件。';
 
 function StorageIcon({ id }: { id: string }) {
   return id === 'r2' ? <DatabaseOutlined /> : <CloudOutlined />;
@@ -57,10 +60,10 @@ export function StoragePage({ providerId }: { providerId?: string }) {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <div className="brand">
+        <a className="brand" href="/">
           <span className="brand-icon" aria-hidden="true"><FolderOutlined /></span>
           <strong>File Hub</strong>
-        </div>
+        </a>
         <nav className="storage-nav" aria-label="切换存储空间">
           <h2>存储空间</h2>
           <div className="storage-options">
@@ -100,11 +103,25 @@ export function StoragePage({ providerId }: { providerId?: string }) {
           <Button className="logout-button" type="text" icon={<LogoutOutlined />} onClick={() => clearSession()}>退出登录</Button>
         </header>
         <main className="content">
-          <div className="page-heading">
+          <div className="page-heading storage-page-heading">
             <h1>文件管理</h1>
-            <Button icon={<ApiOutlined />} onClick={() => navigate(storageGuidePath(providerId) ?? storageRoutes[0].guidePath)}>
-              API 接入说明
-            </Button>
+            <div className="storage-page-actions">
+              {selectedProvider && (
+                <div className="guest-operations-control" title={guestOperationsDescription}>
+                  <span id="guest-operations-label">免登录操作</span>
+                  <span id="guest-operations-description" hidden>{guestOperationsDescription}</span>
+                  <GuestOperationsSwitch
+                    key={selectedProvider.id}
+                    providerId={selectedProvider.id}
+                    labelId="guest-operations-label"
+                    descriptionId="guest-operations-description"
+                  />
+                </div>
+              )}
+              <Button icon={<ApiOutlined />} onClick={() => navigate(storageGuidePath(providerId) ?? storageRoutes[0].guidePath)}>
+                API 接入说明
+              </Button>
+            </div>
           </div>
           {providerError ? (
             <Alert
