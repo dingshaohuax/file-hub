@@ -58,17 +58,17 @@ class PreviewRendererBoundary extends Component<{ children: ReactNode }, { faile
   }
 }
 
-async function readPreview(url: string, signal: AbortSignal) {
+async function readPreview(url: string, signal: AbortSignal, redirect: RequestRedirect = 'error') {
   const response = await fetch(url, {
     credentials: 'omit',
-    redirect: 'error',
+    redirect,
     cache: 'no-store',
     referrerPolicy: 'no-referrer',
     signal,
   });
   if (!response.ok) throw new Error(readError);
   if (Number(response.headers.get('Content-Length')) > MAX_BUFFERED_BYTES) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     throw new Error(tooLarge);
   }
 
@@ -83,7 +83,7 @@ async function readPreview(url: string, signal: AbortSignal) {
       if (done) break;
       size += value.byteLength;
       if (size > MAX_BUFFERED_BYTES) {
-        await reader.cancel();
+        await reader.cancel().catch(() => undefined);
         throw new Error(tooLarge);
       }
       chunks.push(value);
@@ -95,6 +95,17 @@ async function readPreview(url: string, signal: AbortSignal) {
   return new Blob(chunks);
 }
 
+async function readBufferedPreview(url: string, fallbackUrl: string | undefined, signal: AbortSignal) {
+  try {
+    return await readPreview(url, signal, fallbackUrl ? 'follow' : 'error');
+  } catch (error) {
+    if (!fallbackUrl || signal.aborted || (error instanceof Error && (error.name === 'AbortError' || error.message === tooLarge))) {
+      throw error;
+    }
+    return readPreview(fallbackUrl, signal);
+  }
+}
+
 function blockViewerLinks(event: MouseEvent) {
   const link = event.nativeEvent.composedPath().find((element) => element instanceof HTMLAnchorElement);
   const href = link?.getAttribute('href');
@@ -104,13 +115,13 @@ function blockViewerLinks(event: MouseEvent) {
   }
 }
 
-function BufferedPreview({ url, file, type }: { url: string; file: StoredFile; type?: string }) {
+function BufferedPreview({ url, fallbackUrl, file, type }: { url: string; fallbackUrl?: string; file: StoredFile; type?: string }) {
   const [source, setSource] = useState<File>();
   const [error, setError] = useState<string>();
 
   useEffect(() => {
     const controller = new AbortController();
-    readPreview(url, controller.signal).then((blob) => {
+    readBufferedPreview(url, fallbackUrl, controller.signal).then((blob) => {
       if (!controller.signal.aborted) setSource(new File([blob], file.name));
     }).catch((problem: unknown) => {
       if (!controller.signal.aborted) {
@@ -118,7 +129,7 @@ function BufferedPreview({ url, file, type }: { url: string; file: StoredFile; t
       }
     });
     return () => controller.abort();
-  }, [url, file.name]);
+  }, [url, fallbackUrl, file.name]);
 
   const handleViewerState = useCallback((state: ViewerState) => {
     if (state.error) setError(renderError);
@@ -138,45 +149,54 @@ function BufferedPreview({ url, file, type }: { url: string; file: StoredFile; t
   );
 }
 
-function ImagePreview({ url, name }: { url: string; name: string }) {
-  const [failed, setFailed] = useState(false);
+function useNativePreview(url: string, fallbackUrl?: string) {
+  const [attempt, setAttempt] = useState<'direct' | 'fallback' | 'failed'>('direct');
+  const src = attempt === 'fallback' ? fallbackUrl : url;
+  const onError = () => setAttempt(attempt === 'direct' && fallbackUrl ? 'fallback' : 'failed');
+  return { src, onError, failed: attempt === 'failed' };
+}
+
+function ImagePreview({ url, fallbackUrl, name }: { url: string; fallbackUrl?: string; name: string }) {
+  const { src, onError, failed } = useNativePreview(url, fallbackUrl);
   if (failed) return <PreviewNotice message={renderError} danger />;
 
   return (
     <div className="preview-media">
       <img
-        src={url}
+        key={src}
+        src={src}
         alt={name}
         referrerPolicy="no-referrer"
         style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-        onError={() => setFailed(true)}
+        onError={onError}
       />
     </div>
   );
 }
 
-function MediaPreview({ url, kind }: { url: string; kind: 'audio' | 'video' }) {
-  const [failed, setFailed] = useState(false);
+function MediaPreview({ url, fallbackUrl, kind }: { url: string; fallbackUrl?: string; kind: 'audio' | 'video' }) {
+  const { src, onError, failed } = useNativePreview(url, fallbackUrl);
   if (failed) return <PreviewNotice message={renderError} danger />;
 
   const Media = kind;
   return (
     <div className="preview-media">
       <Media
+        key={src}
         aria-label={kind === 'audio' ? '音频预览' : '视频预览'}
         controls
         preload="metadata"
-        src={url}
-        onError={() => setFailed(true)}
+        src={src}
+        onError={onError}
       />
     </div>
   );
 }
 
-function PreviewContent({ file, url }: { file: StoredFile; url: string }) {
+function PreviewContent({ file, url, fallbackUrl }: { file: StoredFile; url: string; fallbackUrl?: string }) {
   const extension = /\.([a-z0-9]+)$/i.exec(file.name)?.[1]?.toLowerCase() ?? '';
-  if (nativeAudioTypes.has(extension)) return <MediaPreview url={url} kind="audio" />;
-  if (nativeVideoTypes.has(extension)) return <MediaPreview url={url} kind="video" />;
+  if (nativeAudioTypes.has(extension)) return <MediaPreview url={url} fallbackUrl={fallbackUrl} kind="audio" />;
+  if (nativeVideoTypes.has(extension)) return <MediaPreview url={url} fallbackUrl={fallbackUrl} kind="video" />;
 
   const image = nativeImageTypes.has(extension);
   const renderer = resolveFileViewerRendererDefinition(previewRenderers, { filename: file.name });
@@ -186,13 +206,14 @@ function PreviewContent({ file, url }: { file: StoredFile; url: string }) {
   }
   if (file.size > MAX_BUFFERED_BYTES) return <PreviewNotice message={tooLarge} />;
   if (file.size === 0) return <PreviewNotice message="文件为空，可以下载原文件。" />;
-  if (image) return <ImagePreview url={url} name={file.name} />;
-  return <BufferedPreview file={file} url={url} type={textPreview ? 'txt' : undefined} />;
+  if (image) return <ImagePreview url={url} fallbackUrl={fallbackUrl} name={file.name} />;
+  return <BufferedPreview file={file} url={url} fallbackUrl={fallbackUrl} type={textPreview ? 'txt' : undefined} />;
 }
 
-export default function FilePreview({ file, contentUrl }: {
+export default function FilePreview({ file, contentUrl, fallbackUrl }: {
   file: StoredFile;
   contentUrl: string;
+  fallbackUrl?: string;
 }) {
-  return <PreviewContent key={contentUrl} file={file} url={contentUrl} />;
+  return <PreviewContent key={contentUrl} file={file} url={contentUrl} fallbackUrl={fallbackUrl} />;
 }

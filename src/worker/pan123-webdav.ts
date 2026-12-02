@@ -216,14 +216,30 @@ export class Pan123WebDav implements StorageAdapter {
     return shareRevision(await this.requireFile(id));
   }
 
+  async getDownloadRedirect(id: string, rangeHeader?: string) {
+    return this.downloadRedirect(await this.requireFile(id), rangeHeader);
+  }
+
   async openShareLink(id: string, revision: string) {
     const entry = await this.requireFile(id);
     if (await shareRevision(entry) !== revision) {
       throw new RequestError(403, 'share_file_changed', '文件已变更，需要分享者重新分享。');
     }
-    const url = this.url(id, false);
+    const target = await this.downloadRedirect(entry);
+    if (target) return target;
+    throw new RequestError(503, 'pan123_share_unavailable', '123 网盘暂未返回此文件的下载地址。');
+  }
+
+  private async downloadRedirect(entry: DavEntry, rangeHeader?: string) {
+    const url = this.url(entry.id, false);
+    const headers = new Headers();
     const tag = etag(entry);
-    const response = await this.request(url, { headers: tag ? { 'If-Match': tag } : undefined });
+    if (tag) headers.set('If-Match', tag);
+    if (rangeHeader) {
+      const range = resolveRange(rangeHeader, toFile(entry).size);
+      headers.set('Range', `bytes=${range.start}-${range.end}`);
+    }
+    const response = await this.request(url, { headers });
     if (redirectStatuses.includes(response.status)) {
       const target = await this.readRedirect(response, url);
       if (!davHostname.test(target.hostname)) return target.href;
@@ -231,7 +247,6 @@ export class Pan123WebDav implements StorageAdapter {
       await response.body?.cancel();
       if (!response.ok) checkStatus(response, unavailableFile);
     }
-    throw new RequestError(503, 'pan123_share_unavailable', '123 网盘暂未返回此文件的下载地址。');
   }
 
   async openFile(id: string, rangeHeader?: string): Promise<StoredContent> {

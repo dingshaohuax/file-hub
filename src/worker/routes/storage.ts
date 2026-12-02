@@ -96,8 +96,13 @@ export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
   app.get('/private-content/:provider', async (c) => {
     const provider = c.req.param('provider');
     const id = await verifyContentLink(c.req.query('ticket'), provider, c.env);
+    const range = c.req.header('Range');
+    if (provider === '123pan' && c.req.query('proxy') !== '1') {
+      const target = await requirePan123Storage(c.env).getDownloadRedirect(id, range);
+      if (target) return downloadRedirectResponse(target);
+    }
     const adapter = requireStorage(c.env, provider, true);
-    const content = await adapter.openFile(id, c.req.header('Range'));
+    const content = await adapter.openFile(id, range);
     const response = fileContentResponse(content, c.req.query('download') === '1');
     response.headers.set('Referrer-Policy', 'no-referrer');
     return response;
@@ -110,7 +115,7 @@ export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
     if (isPan123PagePath(`${sharePathPrefix}${fileId}`)) {
       throw new RequestError(409, 'share_path_reserved', '此路径用于 API 接入说明，请重命名文件或移动到子目录后分享。');
     }
-    const adapter = requirePan123ShareStorage(c.env);
+    const adapter = requirePan123Storage(c.env);
     const shares = getPan123ShareStore(c.env);
     await shares.publish(fileId, await adapter.getShareRevision(fileId));
     return c.json({ url: pan123SharePath(fileId) }, 201);
@@ -120,16 +125,13 @@ export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
     const pathname = new URL(c.req.url).pathname;
     if (isPan123PagePath(pathname)) return next();
     const id = readSharePath(pathname);
-    const adapter = requirePan123ShareStorage(c.env);
+    const adapter = requirePan123Storage(c.env);
     const shares = getPan123ShareStore(c.env);
     const revision = await shares.getRevision(id);
     if (!revision) throw missingShare();
     const target = await adapter.openShareLink(id, revision);
     if (await shares.getRevision(id) !== revision) throw missingShare();
-    c.header('Cache-Control', 'private, no-store');
-    c.header('Referrer-Policy', 'no-referrer');
-    c.header('X-Robots-Tag', 'noindex, nofollow');
-    return c.redirect(target, 302);
+    return downloadRedirectResponse(target);
   });
 
   app.delete('/api/:provider/files', async (c) => {
@@ -152,7 +154,16 @@ export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
   });
 }
 
-function requirePan123ShareStorage(env: WorkerEnv['Bindings']) {
+function downloadRedirectResponse(target: string) {
+  return new Response(null, { status: 302, headers: {
+    Location: target,
+    'Cache-Control': 'private, no-store',
+    'Referrer-Policy': 'no-referrer',
+    'X-Robots-Tag': 'noindex, nofollow',
+  } });
+}
+
+function requirePan123Storage(env: WorkerEnv['Bindings']) {
   const adapter = createPan123Storage(env);
   if (!adapter) throw new RequestError(503, 'provider_unavailable', '123 网盘尚未接入。');
   return adapter;

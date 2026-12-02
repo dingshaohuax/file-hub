@@ -289,20 +289,39 @@ test('restores a folder if a concurrent upload arrived before the move', async (
   assert.ok(restored);
 });
 
-test('requires a session to issue a link and scopes the resulting ticket to one file', async (t) => {
+test('scopes private tickets to one file and chooses a direct redirect or requested proxy', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const filename = 'private content.txt';
   const filePath = `${endpoint.pathname}${encodeURIComponent(filename)}`;
-  const fetchDav = mockDav(t, ({ url, method, headers }) => {
-    assert.equal(url.pathname, filePath);
-    if (method === 'PROPFIND') return propertyResponse(resource(filePath));
+  const davRanges = [];
+  let redirects = true;
+  let cdnRequests = 0;
+  const fetchDav = mockDav(t, ({ url, method, headers, redirect }) => {
+    assert.equal(redirect, 'manual');
+    if (url.origin === endpoint.origin) {
+      assert.equal(url.pathname, filePath);
+      if (method === 'PROPFIND') {
+        assert.equal(headers.get('Depth'), '0');
+        return propertyResponse(resource(filePath));
+      }
+      assert.equal(method, 'GET');
+      davRanges.push(headers.get('Range'));
+      return redirects
+        ? new Response(null, { status: 302, headers: { Location: downloadUrl } })
+        : new Response('hello', { headers: { 'Content-Length': '5', 'Content-Type': 'text/plain' } });
+    }
+    assert.equal(url.href, downloadUrl);
     assert.equal(method, 'GET');
+    cdnRequests += 1;
+    if (!headers.has('Range')) {
+      return new Response('hello', { headers: { 'Content-Length': '5', 'Content-Type': 'text/plain' } });
+    }
     assert.equal(headers.get('Range'), 'bytes=1-3');
     return new Response('ell', {
       status: 206,
       headers: { 'Content-Range': 'bytes 1-3/5', 'Content-Length': '3', 'Content-Type': 'text/plain' },
     });
-  });
+  }, { allowDownloadRedirect: true });
   const request = workerRequest;
   const linkEndpoint = `/api/123pan/files/content-link?${new URLSearchParams({ id: filename })}`;
 
@@ -341,8 +360,33 @@ test('requires a session to issue a link and scopes the resulting ticket to one 
   assert.equal((await request(`/private-content/123pan?ticket=${token}`)).status, 403);
   assert.equal(fetchDav.mock.callCount(), 0);
 
+  const directPreview = await request(link);
   url.searchParams.set('id', 'other.txt');
   url.searchParams.set('download', '1');
+  const directDownload = await request(`${url.pathname}${url.search}`, { headers: { Range: 'bytes=-3' } });
+  for (const direct of [directPreview, directDownload]) {
+    assert.equal(direct.status, 302);
+    assert.equal(direct.headers.get('Location'), downloadUrl);
+    assert.ok(direct.headers.get('Cache-Control').split(/,\s*/).includes('no-store'));
+    assert.equal(direct.headers.get('Referrer-Policy'), 'no-referrer');
+  }
+  assert.deepEqual(davRanges, [null, 'bytes=2-4']);
+  assert.equal(cdnRequests, 0);
+
+  const callsBeforeInvalidRange = fetchDav.mock.callCount();
+  const invalidRange = await request(link, { headers: { Range: 'bytes=5-' } });
+  assert.equal(invalidRange.status, 416);
+  assert.equal(invalidRange.headers.get('Content-Range'), 'bytes */5');
+  assert.equal(fetchDav.mock.callCount(), callsBeforeInvalidRange + 1);
+  assert.equal(cdnRequests, 0);
+
+  const fullProxy = await request(`${link}&proxy=1`);
+  assert.equal(fullProxy.status, 200);
+  assert.match(fullProxy.headers.get('Content-Disposition'), /^inline;.*private content\.txt/);
+  assert.equal(fullProxy.headers.get('Content-Length'), '5');
+  assert.equal(await fullProxy.text(), 'hello');
+
+  url.searchParams.set('proxy', '1');
   const content = await request(`${url.pathname}${url.search}`, { headers: { Range: 'bytes=1-3' } });
   assert.equal(content.status, 206);
   assert.match(content.headers.get('Content-Disposition'), /^attachment;.*private content\.txt/);
@@ -350,10 +394,19 @@ test('requires a session to issue a link and scopes the resulting ticket to one 
   assert.equal(content.headers.get('Content-Range'), 'bytes 1-3/5');
   assert.equal(content.headers.get('Referrer-Policy'), 'no-referrer');
   assert.equal(await content.text(), 'ell');
+  assert.equal(cdnRequests, 2);
 
+  redirects = false;
+  const autoProxy = await request(link);
+  assert.equal(autoProxy.status, 200);
+  assert.equal(await autoProxy.text(), 'hello');
+  assert.equal(cdnRequests, 2);
+
+  const callsBeforeExpiry = fetchDav.mock.callCount();
   t.mock.timers.tick(16 * 60 * 1000);
   assert.equal((await request(link)).status, 403);
-  assert.equal(fetchDav.mock.callCount(), 2);
+  assert.equal((await request(`${link}&proxy=1`)).status, 403);
+  assert.equal(fetchDav.mock.callCount(), callsBeforeExpiry);
 });
 
 test('only published paths permanently redirect to the approved 123 cloud download', async (t) => {
