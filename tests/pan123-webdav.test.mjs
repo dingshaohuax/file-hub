@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { registerHooks } from 'node:module';
 import { extname } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 
 const workerSource = new URL('../src/worker/', import.meta.url).href;
@@ -9,9 +10,9 @@ const fileHubConfig = new URL('../file-hub.config.json', import.meta.url).href;
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (context.parentURL?.startsWith(workerSource)) {
-      // Guest operations are not used in this fixture. Node only needs the class to import the Worker.
+      // Provide the Durable Object context when exercising the real store in Node.
       if (specifier === 'cloudflare:workers') {
-        return nextResolve('data:text/javascript,export class DurableObject {}', context);
+        return nextResolve('data:text/javascript,export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }', context);
       }
       if (specifier.startsWith('.') && !extname(specifier)) {
         try {
@@ -33,7 +34,7 @@ registerHooks({
 });
 
 const { createPan123Storage, Pan123WebDav } = await import('../src/worker/pan123-webdav.ts');
-const { default: app } = await import('../src/worker/index.ts');
+const { default: app, Pan123ShareStore } = await import('../src/worker/index.ts');
 const endpoint = new URL('https://webdav.123pan.cn/webdav/file-hub/');
 const davCredentials = {
   PAN123_WEBDAV_USERNAME: 'fixture-user',
@@ -63,6 +64,62 @@ async function signIn() {
   });
   assert.equal(response.status, 200);
   return (await response.json()).token;
+}
+
+function sqliteShareFixture(t, initialize) {
+  const database = new DatabaseSync(':memory:');
+  t.after(() => database.close());
+  initialize?.(database);
+  const legacyValues = new Map();
+  let alarmTime = null;
+  const storage = {
+    sql: {
+      exec(query, ...bindings) {
+        const statement = database.prepare(query);
+        const readsRows = statement.columns().length > 0;
+        const rows = readsRows ? statement.all(...bindings).map((row) => ({ ...row })) : [];
+        const rowsWritten = readsRows ? 0 : Number(statement.run(...bindings).changes);
+        return {
+          rowsWritten,
+          toArray: () => rows,
+          one() {
+            assert.equal(rows.length, 1);
+            return rows[0];
+          },
+          [Symbol.iterator]: () => rows[Symbol.iterator](),
+        };
+      },
+    },
+    transactionSync(operation) {
+      database.exec('BEGIN');
+      try {
+        const result = operation();
+        database.exec('COMMIT');
+        return result;
+      } catch (error) {
+        database.exec('ROLLBACK');
+        throw error;
+      }
+    },
+    async get(key) { return legacyValues.get(key); },
+    async put(key, value) { legacyValues.set(key, value); },
+    async delete(key) { return legacyValues.delete(key); },
+    async transaction(operation) { return operation(storage); },
+    async getAlarm() { return alarmTime; },
+    async setAlarm(time) { alarmTime = Number(time); },
+    async deleteAlarm() { alarmTime = null; },
+  };
+  const env = {
+    ...workerEnv,
+    PAN123_SHARES: {
+      getByName(username) {
+        assert.equal(username, workerEnv.PAN123_WEBDAV_USERNAME);
+        return store;
+      },
+    },
+  };
+  const store = new Pan123ShareStore({ storage, blockConcurrencyWhile: (callback) => callback() }, env);
+  return { env, storage, store };
 }
 
 function resource(href, { folder = false, size = 5, etag } = {}) {
@@ -428,6 +485,375 @@ test('scopes private tickets to one file and chooses a direct redirect or reques
   assert.equal(fetchDav.mock.callCount(), callsBeforeExpiry);
 });
 
+test('reuses a verified redirect for a published file and refreshes it on demand or expiry', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { env, store } = sqliteShareFixture(t);
+  const sharedId = 'shared.txt';
+  const privateId = 'private-only.txt';
+  const etag = '"cache-fixture-version"';
+  const methods = [];
+  let location = downloadUrl;
+  mockDav(t, ({ url, method, headers, redirect }) => {
+    assert.equal(redirect, 'manual');
+    const id = url.pathname.slice(endpoint.pathname.length);
+    assert.ok(id === sharedId || id === privateId);
+    methods.push({ id, method, ifMatch: headers.get('If-Match') });
+    if (method === 'PROPFIND') {
+      assert.equal(headers.get('Depth'), '0');
+      return propertyResponse(resource(url.pathname, { etag }));
+    }
+    assert.equal(method, 'GET');
+    return new Response(null, { status: 302, headers: { Location: location } });
+  });
+
+  const request = (path, options) => app.request(path, options, env);
+  const headers = { Authorization: `Bearer ${await signIn()}`, 'Content-Type': 'application/json' };
+  const ticketUrl = async (id) => {
+    const response = await request(`/api/123pan/files/content-link?${new URLSearchParams({ id })}`, { headers });
+    assert.equal(response.status, 200);
+    return (await response.json()).url;
+  };
+  const verifyRedirect = async (path, target = location) => {
+    const response = await request(path);
+    assert.equal(response.status, 302, path);
+    assert.equal(response.headers.get('Location'), target);
+  };
+
+  const publish = await request('/api/123pan/files/share-link', {
+    method: 'POST', headers, body: JSON.stringify({ id: sharedId }),
+  });
+  assert.equal(publish.status, 201);
+  assert.deepEqual(methods.splice(0), [{ id: sharedId, method: 'PROPFIND', ifMatch: null }]);
+  const { url: publicUrl } = await publish.json();
+  const privateUrl = await ticketUrl(sharedId);
+  await verifyRedirect(privateUrl);
+  assert.deepEqual(methods.splice(0), [
+    { id: sharedId, method: 'PROPFIND', ifMatch: null },
+    { id: sharedId, method: 'GET', ifMatch: etag },
+  ]);
+  const original = await store.getResource(sharedId);
+  assert.ok(original.shareRevision);
+  assert.equal(original.redirect.revision, original.shareRevision);
+  assert.equal(original.redirect.url, location);
+  await verifyRedirect(publicUrl);
+  await verifyRedirect(privateUrl);
+  assert.deepEqual(methods, []);
+
+  const unsharedUrl = await ticketUrl(privateId);
+  await verifyRedirect(unsharedUrl);
+  assert.deepEqual(methods.splice(0), [{ id: privateId, method: 'GET', ifMatch: null }]);
+  assert.ok((await store.getResource(privateId)).redirect);
+  const unpublished = await request(`/123pan/${privateId}`);
+  assert.equal(unpublished.status, 404);
+  assert.equal((await unpublished.json()).error.code, 'share_not_found');
+  assert.deepEqual(methods, []);
+
+  location = `${downloadUrl}&version=refreshed`;
+  await verifyRedirect(`${privateUrl}&refresh=1`);
+  assert.deepEqual(methods.splice(0), [
+    { id: sharedId, method: 'PROPFIND', ifMatch: null },
+    { id: sharedId, method: 'GET', ifMatch: etag },
+  ]);
+  await verifyRedirect(publicUrl);
+  assert.deepEqual(methods, []);
+
+  t.mock.timers.tick(16 * 60 * 1000);
+  assert.equal((await store.getResource(sharedId)).redirect, undefined);
+  location = `${downloadUrl}&version=renewed`;
+  await verifyRedirect(publicUrl);
+  assert.deepEqual(methods, [
+    { id: sharedId, method: 'PROPFIND', ifMatch: null },
+    { id: sharedId, method: 'GET', ifMatch: etag },
+  ]);
+});
+
+test('protects sync settings, enqueues manual scans and schedules enabled accounts', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { env, storage, store } = sqliteShareFixture(t);
+  const paths = [];
+  const indexedId = 'nested/indexed.txt';
+  const etag = '"nightly-fixture-version"';
+  const warmed = [];
+  let signedUrl = downloadUrl;
+  let partialListing = true;
+  const fetchDav = mockDav(t, ({ url, method, headers, redirect }) => {
+    if (method === 'GET') {
+      assert.equal(url.pathname, `${endpoint.pathname}${indexedId}`);
+      assert.equal(redirect, 'manual');
+      assert.equal(headers.get('If-Match'), etag);
+      warmed.push(signedUrl);
+      return new Response(null, { status: 302, headers: { Location: signedUrl } });
+    }
+    assert.equal(method, 'PROPFIND');
+    assert.equal(headers.get('Depth'), '1');
+    paths.push(url.pathname);
+    const folderPath = `${endpoint.pathname}nested/`;
+    if (url.pathname === endpoint.pathname) {
+      return propertyResponse(resource(endpoint.pathname, { folder: true }), resource(folderPath, { folder: true }));
+    }
+    assert.equal(url.pathname, folderPath);
+    const resources = [resource(folderPath, { folder: true }), resource(`${folderPath}indexed.txt`, { etag })];
+    if (partialListing) resources.push(resource('/webdav/outside-mount.txt'));
+    return propertyResponse(...resources);
+  });
+
+  const path = '/api/123pan/settings/sync';
+  const request = (options) => app.request(path, options, env);
+  const headers = { Authorization: `Bearer ${await signIn()}`, 'Content-Type': 'application/json' };
+  const scheduled = () => app.scheduled({ cron: '0 18 * * *', scheduledTime: Date.now(), noRetry() {} }, env);
+  for (const method of ['GET', 'PUT', 'POST']) assert.equal((await request({ method })).status, 401);
+  for (const method of ['PUT', 'POST']) {
+    assert.equal((await request({ method, headers: { ...headers, Origin: 'https://other.example' } })).status, 403);
+  }
+  const initial = await request({ headers });
+  assert.equal(initial.status, 200);
+  assert.deepEqual(await initial.json(), { enabled: true, running: false, fileCount: 0, cachedCount: 0 });
+  const disabled = await request({ method: 'PUT', headers, body: JSON.stringify({ enabled: false }) });
+  assert.equal(disabled.status, 200);
+  assert.equal((await disabled.json()).enabled, false);
+  await scheduled();
+  assert.equal(await storage.getAlarm(), null);
+
+  const stale = { id: 'nested/removed.txt', revision: 'older-version', size: 8 };
+  await store.updateResources([], [stale]);
+  const manual = await request({ method: 'POST', headers });
+  assert.equal(manual.status, 202);
+  assert.deepEqual(await manual.json(), { enabled: false, running: true, runningMode: 'full', fileCount: 1, cachedCount: 0 });
+  assert.ok(await storage.getAlarm());
+  assert.deepEqual(paths, []);
+  await storage.deleteAlarm();
+  await store.alarm();
+  assert.deepEqual(paths, [endpoint.pathname, `${endpoint.pathname}nested/`]);
+  const partial = await store.getSyncSettings();
+  assert.equal(partial.running, false);
+  assert.equal(partial.lastSync.status, 'failed');
+  assert.equal(partial.lastSync.mode, 'full');
+  assert.deepEqual((await store.getResource(stale.id)).file, stale);
+  assert.deepEqual(warmed, []);
+
+  partialListing = false;
+  assert.equal((await request({ method: 'POST', headers })).status, 202);
+  assert.ok(await storage.getAlarm());
+  await storage.deleteAlarm();
+  await store.alarm();
+  assert.equal((await store.getResource(stale.id)).file, undefined);
+  assert.equal(fetchDav.mock.callCount(), 5);
+  assert.deepEqual(paths.slice(2), [endpoint.pathname, `${endpoint.pathname}nested/`]);
+  assert.deepEqual(warmed, [downloadUrl]);
+  assert.equal((await store.getResource(indexedId)).redirect.url, downloadUrl);
+  const synced = await request({ headers });
+  assert.equal(synced.status, 200);
+  assert.deepEqual(await synced.json(), {
+    enabled: false, running: false, fileCount: 1, cachedCount: 1,
+    lastSync: { finishedAt: new Date().toISOString(), status: 'success', mode: 'full' },
+  });
+
+  const enabled = await request({ method: 'PUT', headers, body: JSON.stringify({ enabled: true }) });
+  assert.equal(enabled.status, 200);
+  assert.equal((await enabled.json()).enabled, true);
+  t.mock.timers.tick(16 * 60 * 1000);
+  assert.equal((await store.getResource(indexedId)).redirect, undefined);
+  signedUrl = `${downloadUrl}&version=nightly`;
+  await scheduled();
+  assert.ok(await storage.getAlarm());
+  const nightly = await store.getSyncSettings();
+  assert.equal(nightly.running, true);
+  assert.equal(nightly.runningMode, 'full');
+  await storage.deleteAlarm();
+  await store.alarm();
+  assert.deepEqual(warmed, [downloadUrl, signedUrl]);
+  assert.equal((await store.getResource(indexedId)).redirect.url, signedUrl);
+  assert.equal(fetchDav.mock.callCount(), 8);
+});
+
+test('incremental scans warm new or changed files and preserve valid links until a full prune', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const { env, storage, store } = sqliteShareFixture(t);
+  let files = { 'changed.txt': 5, 'same.txt': 5, 'removed.txt': 5 };
+  const warmed = [];
+  const etagFor = (id) => `"${id}-${files[id]}"`;
+  const locationFor = (id) => `${downloadUrl}&file=${encodeURIComponent(id)}&size=${files[id]}`;
+  const fileResource = (id) => resource(`${endpoint.pathname}${id}`, { size: files[id], etag: etagFor(id) });
+  const fetchDav = mockDav(t, ({ url, method, headers, redirect }) => {
+    if (url.href === endpoint.href) {
+      assert.equal(method, 'PROPFIND');
+      assert.equal(headers.get('Depth'), '1');
+      return propertyResponse(resource(endpoint.pathname, { folder: true }), ...Object.keys(files).map(fileResource));
+    }
+    const id = url.pathname.slice(endpoint.pathname.length);
+    assert.ok(Object.hasOwn(files, id));
+    if (method === 'PROPFIND') {
+      assert.equal(headers.get('Depth'), '0');
+      return propertyResponse(fileResource(id));
+    }
+    assert.equal(method, 'GET');
+    assert.equal(redirect, 'manual');
+    assert.equal(headers.get('If-Match'), etagFor(id));
+    warmed.push(id);
+    return new Response(null, { status: 302, headers: { Location: locationFor(id) } });
+  });
+
+  const path = '/api/123pan/settings/sync';
+  const headers = { Authorization: `Bearer ${await signIn()}` };
+  async function scan(mode) {
+    const response = await app.request(mode ? `${path}?mode=${mode}` : path, { method: 'POST', headers }, env);
+    assert.equal(response.status, 202);
+    assert.equal((await response.json()).runningMode, mode ?? 'full');
+    const running = await app.request(path, { headers }, env);
+    assert.equal(running.status, 200);
+    assert.equal((await running.json()).runningMode, mode ?? 'full');
+    assert.ok(await storage.getAlarm());
+    await storage.deleteAlarm();
+    await store.alarm();
+    const status = await store.getSyncSettings();
+    assert.equal(status.running, false);
+    assert.equal(status.runningMode, undefined);
+    assert.equal(status.lastSync.status, 'success');
+    assert.equal(status.lastSync.mode, mode ?? 'full');
+    return status;
+  }
+
+  const baseline = await scan();
+  assert.equal(baseline.cachedCount, 3);
+  assert.deepEqual(warmed.splice(0).sort(), Object.keys(files).sort());
+  const changedBefore = await store.getResource('changed.txt');
+  const sameBefore = await store.getResource('same.txt');
+  const removedBefore = await store.getResource('removed.txt');
+
+  files = { 'changed.txt': 9, 'same.txt': 5, 'added.txt': 4 };
+  const incremental = await scan('incremental');
+  assert.equal(incremental.fileCount, 4);
+  assert.equal(incremental.cachedCount, 4);
+  assert.deepEqual(warmed.splice(0).sort(), ['added.txt', 'changed.txt']);
+  const changed = await store.getResource('changed.txt');
+  assert.equal(changed.file.size, 9);
+  assert.notEqual(changed.file.revision, changedBefore.file.revision);
+  assert.equal(changed.redirect.url, locationFor('changed.txt'));
+  assert.notEqual(changed.redirect.url, changedBefore.redirect.url);
+  assert.equal(changed.redirect.revision, changed.file.revision);
+  const same = await store.getResource('same.txt');
+  assert.deepEqual(same.file, sameBefore.file);
+  assert.deepEqual(same.redirect, sameBefore.redirect);
+  const removed = await store.getResource('removed.txt');
+  assert.deepEqual(removed.file, removedBefore.file);
+  assert.deepEqual(removed.redirect, removedBefore.redirect);
+  const added = await store.getResource('added.txt');
+  assert.equal(added.file.size, 4);
+  assert.equal(added.redirect.url, locationFor('added.txt'));
+
+  const full = await scan();
+  assert.equal(full.fileCount, 3);
+  assert.equal(full.cachedCount, 3);
+  assert.deepEqual(warmed, []);
+  assert.equal((await store.getResource('removed.txt')).file, undefined);
+  assert.equal((await store.getResource('removed.txt')).redirect, undefined);
+  assert.deepEqual((await store.getResource('same.txt')).redirect, sameBefore.redirect);
+  assert.equal(fetchDav.mock.callCount(), 8);
+
+  const published = await app.request('/api/123pan/files/share-link', {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id: 'changed.txt' }),
+  }, env);
+  assert.equal(published.status, 201);
+  const { url: shareLink } = await published.json();
+  const issued = await app.request('/api/123pan/files/content-link?id=changed.txt', { headers }, env);
+  assert.equal(issued.status, 200);
+  const { url: privateLink } = await issued.json();
+  const callsAfterPublish = fetchDav.mock.callCount();
+  for (const url of [privateLink, `${privateLink}&download=1`, shareLink]) {
+    const response = await app.request(url, {}, env);
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('Location'), changed.redirect.url);
+  }
+  assert.equal(fetchDav.mock.callCount(), callsAfterPublish);
+});
+
+test('sync keeps successful warmups when other DAV files offer no approved redirect', async (t) => {
+  const { env, storage, store } = sqliteShareFixture(t);
+  const ids = ['without-tag.txt', 'forbidden.txt', 'body-only.txt'];
+  const etag = '"prewarm-fixture-version"';
+  const requests = [];
+  let bodyReads = 0;
+  let bodyCanceled = false;
+  mockDav(t, ({ url, method, headers, redirect }) => {
+    const id = url.pathname.slice(endpoint.pathname.length);
+    requests.push(`${method} ${id}`);
+    assert.equal(redirect, 'manual');
+    if (!id) {
+      assert.equal(method, 'PROPFIND');
+      assert.equal(headers.get('Depth'), '1');
+      return propertyResponse(resource(endpoint.pathname, { folder: true }), ...ids.map((file) =>
+        resource(`${endpoint.pathname}${file}`, { etag: file === 'without-tag.txt' ? undefined : etag })));
+    }
+    assert.ok(ids.includes(id));
+    if (method === 'PROPFIND') {
+      assert.equal(id, 'without-tag.txt');
+      assert.equal(headers.get('Depth'), '0');
+      return propertyResponse(resource(url.pathname));
+    }
+    assert.equal(method, 'GET');
+    assert.equal(headers.get('If-Match'), id === 'without-tag.txt' ? null : etag);
+    if (id === 'without-tag.txt') {
+      return new Response(null, { status: 302, headers: { Location: downloadUrl } });
+    }
+    if (id === 'forbidden.txt') return new Response(null, { status: 403 });
+    return new Response(new ReadableStream({
+      pull(controller) {
+        bodyReads += 1;
+        controller.enqueue(new TextEncoder().encode('hello'));
+        controller.close();
+      },
+      cancel() { bodyCanceled = true; },
+    }, { highWaterMark: 0 }), { headers: { 'Content-Length': '5' } });
+  });
+
+  const headers = { Authorization: `Bearer ${await signIn()}` };
+  const started = await app.request('/api/123pan/settings/sync', { method: 'POST', headers }, env);
+  assert.equal(started.status, 202);
+  assert.ok(await storage.getAlarm());
+  await storage.deleteAlarm();
+  await store.alarm();
+  const status = await store.getSyncSettings();
+  assert.equal(status.running, false);
+  assert.equal(status.fileCount, 3);
+  assert.equal(status.cachedCount, 1);
+  assert.equal(status.lastSync.status, 'partial');
+  assert.equal(status.lastSync.mode, 'full');
+  assert.ok(status.lastSync.message);
+  assert.equal((await store.getResource('without-tag.txt')).redirect.url, downloadUrl);
+  assert.equal((await store.getResource('forbidden.txt')).redirect, undefined);
+  assert.equal((await store.getResource('body-only.txt')).redirect, undefined);
+  assert.deepEqual(requests.sort(), [
+    'GET body-only.txt', 'GET forbidden.txt', 'GET without-tag.txt', 'PROPFIND ', 'PROPFIND without-tag.txt',
+  ]);
+  assert.equal(bodyReads, 0);
+  assert.equal(bodyCanceled, true);
+});
+
+test('adds the scan mode column while preserving existing synchronization settings and history', async (t) => {
+  const previous = { finishedAt: '2026-03-10T03:00:00.000Z', status: 'success' };
+  const { env, store } = sqliteShareFixture(t, (database) => {
+    database.exec(`CREATE TABLE pan123_resource_state (
+      id INTEGER PRIMARY KEY CHECK (id = 1), epoch INTEGER NOT NULL DEFAULT 0,
+      sync_enabled INTEGER NOT NULL DEFAULT 1, scan_id INTEGER NOT NULL DEFAULT 0,
+      scan_start_epoch INTEGER, last_sync TEXT
+    )`);
+    database.prepare(`INSERT INTO pan123_resource_state (id, epoch, sync_enabled, scan_id, last_sync)
+      VALUES (1, 7, 0, 2, ?)`).run(JSON.stringify(previous));
+  });
+  const old = await store.getSyncSettings();
+  assert.equal(old.enabled, false);
+  assert.equal(old.running, false);
+  assert.equal(old.lastSync.finishedAt, previous.finishedAt);
+  assert.equal(old.lastSync.status, previous.status);
+  assert.equal(await store.getResourceEpoch(), 7);
+
+  const headers = { Authorization: `Bearer ${await signIn()}` };
+  const started = await app.request('/api/123pan/settings/sync?mode=incremental', { method: 'POST', headers }, env);
+  assert.equal(started.status, 202);
+  assert.equal((await started.json()).runningMode, 'incremental');
+});
+
 test('only published paths permanently redirect to the approved 123 cloud download', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const id = '资料 & 附件/封面 100%.txt';
@@ -449,24 +875,10 @@ test('only published paths permanently redirect to the approved 123 cloud downlo
     return new Response(null, { status: 302, headers: { Location: location } });
   });
 
-  const revisions = new Map();
-  const store = {
-    async publish(fileId, revision) {
-      revisions.set(fileId, revision);
-    },
-    async getRevision(fileId) {
-      return revisions.get(fileId) ?? null;
-    },
-  };
+  const { env: baseEnv, store } = sqliteShareFixture(t);
   const env = {
-    ...workerEnv,
+    ...baseEnv,
     PAN123_WEBDAV_USERNAME: ` ${workerEnv.PAN123_WEBDAV_USERNAME} `,
-    PAN123_SHARES: {
-      getByName(username) {
-        assert.equal(username, workerEnv.PAN123_WEBDAV_USERNAME);
-        return store;
-      },
-    },
   };
   const request = (path, options) => app.request(path, options, env);
 
@@ -491,14 +903,13 @@ test('only published paths permanently redirect to the approved 123 cloud downlo
   const unpublished = await request(expectedPath);
   assert.equal(unpublished.status, 404);
   assert.equal((await unpublished.json()).error.code, 'share_not_found');
-  assert.equal(revisions.size, 0);
+  assert.equal(await store.getRevision(id), undefined);
   assert.equal(fetchDav.mock.callCount(), 0);
 
   const result = await request(path, authenticated);
   assert.equal(result.status, 201);
   assert.deepEqual(await result.json(), { url: expectedPath });
-  assert.equal(revisions.size, 1);
-  assert.equal(typeof revisions.get(id), 'string');
+  assert.equal(typeof await store.getRevision(id), 'string');
   const callsAfterPublication = fetchDav.mock.callCount();
   assert.equal(callsAfterPublication, 1);
 
@@ -520,7 +931,7 @@ test('only published paths permanently redirect to the approved 123 cloud downlo
   assert.equal(permanent.headers.get('Location'), downloadUrl);
 
   location = 'https://edge.pd1.cjjd19.com.other.example/unsigned';
-  const blocked = await request(expectedPath);
+  const blocked = await request(`${expectedPath}?refresh=1`);
   assert.equal(blocked.status, 503);
   assert.equal(blocked.headers.get('Location'), null);
 
@@ -547,12 +958,9 @@ test('serves the 123 cloud home and guide as app pages and reserves the top-leve
   });
   const html = '<!doctype html><title>File Hub</title><div id="root"></div>';
   const assetFetch = t.mock.fn(async () => new Response(html, { headers: { 'Content-Type': 'text/html' } }));
-  const revisions = new Map();
-  const getByName = t.mock.fn(() => ({
-    async publish(fileId, revision) { revisions.set(fileId, revision); },
-    async getRevision(fileId) { return revisions.get(fileId) ?? null; },
-  }));
-  const env = { ...workerEnv, ASSETS: { fetch: assetFetch }, PAN123_SHARES: { getByName } };
+  const { env: baseEnv, store } = sqliteShareFixture(t);
+  const getByName = t.mock.fn(baseEnv.PAN123_SHARES.getByName);
+  const env = { ...baseEnv, ASSETS: { fetch: assetFetch }, PAN123_SHARES: { getByName } };
   const request = (path, options) => app.request(path, options, env);
 
   const pages = ['/123pan', '/123pan/', '/123pan/guide', '/123pan/guide/', '/123pan/GuIdE', '/123pan/GUIDE/'];
@@ -574,8 +982,8 @@ test('serves the 123 cloud home and guide as app pages and reserves the top-leve
     const reserved = await publish(reservedId);
     assert.equal(reserved.status, 409);
     assert.equal((await reserved.json()).error.code, 'share_path_reserved');
+    assert.equal(await store.getRevision(reservedId), undefined);
   }
-  assert.equal(revisions.size, 0);
   assert.equal(fetchDav.mock.callCount(), 0);
 
   const published = await publish(id);
@@ -588,11 +996,15 @@ test('serves the 123 cloud home and guide as app pages and reserves the top-leve
 });
 
 test('enables guest upload and deletion independently for R2 and 123 cloud', async (t) => {
+  const { env: baseEnv, store } = sqliteShareFixture(t);
   const file = 'guest.txt';
   const davPath = `${endpoint.pathname}${file}`;
+  const etag = '"guest-fixture-version"';
   let uploaded = false;
-  let publishedRevision = null;
-  const fetchDav = mockDav(t, async ({ url, method, headers, body }) => {
+  let locatorAvailable = true;
+  let locatorRequests = 0;
+  let publishedRevision;
+  const fetchDav = mockDav(t, async ({ url, method, headers, body, redirect }) => {
     if (url.pathname === endpoint.pathname) {
       assert.equal(method, 'PROPFIND');
       return propertyResponse(resource(endpoint.pathname, { folder: true }));
@@ -600,7 +1012,7 @@ test('enables guest upload and deletion independently for R2 and 123 cloud', asy
     assert.equal(url.pathname, davPath);
     if (method === 'PROPFIND') {
       assert.equal(headers.get('Depth'), '0');
-      return uploaded ? propertyResponse(resource(davPath)) : new Response(null, { status: 404 });
+      return uploaded ? propertyResponse(resource(davPath, { etag })) : new Response(null, { status: 404 });
     }
     if (method === 'PUT') {
       assert.equal(await new Response(body).text(), 'hello');
@@ -608,9 +1020,18 @@ test('enables guest upload and deletion independently for R2 and 123 cloud', asy
       uploaded = true;
       return new Response(null, { status: 201 });
     }
+    if (method === 'GET') {
+      assert.ok(uploaded);
+      assert.equal(headers.get('If-Match'), etag);
+      assert.equal(redirect, 'manual');
+      locatorRequests += 1;
+      return locatorAvailable
+        ? new Response(null, { status: 302, headers: { Location: downloadUrl } })
+        : new Response(null, { status: 503 });
+    }
     assert.equal(method, 'DELETE');
     assert.ok(uploaded);
-    assert.equal(publishedRevision, 'fixture-revision');
+    assert.equal(await store.getRevision(file), publishedRevision);
     uploaded = false;
     return new Response(null, { status: 204 });
   });
@@ -618,25 +1039,8 @@ test('enables guest upload and deletion independently for R2 and 123 cloud', asy
   const settings = new Map();
   const r2Deletes = [];
   const env = {
-    ...workerEnv,
+    ...baseEnv,
     FILES: { async delete(id) { r2Deletes.push(id); } },
-    PAN123_SHARES: {
-      getByName(username) {
-        assert.equal(username, workerEnv.PAN123_WEBDAV_USERNAME);
-        return {
-          async getRevision(id) {
-            assert.equal(id, file);
-            return publishedRevision;
-          },
-          async revoke(id, revision) {
-            assert.equal(id, file);
-            assert.equal(revision, publishedRevision);
-            assert.equal(uploaded, false);
-            publishedRevision = null;
-          },
-        };
-      },
-    },
     GUEST_OPERATIONS: {
       getByName(name) {
         assert.ok(name === 'settings' || name === 'settings:123pan');
@@ -729,26 +1133,132 @@ test('enables guest upload and deletion independently for R2 and 123 cloud', asy
   assert.equal((await preflight('POST', 'allow-guest, authorization')).status, 403);
   assert.equal(fetchDav.mock.callCount(), 0);
 
-  const put = await request(`/api/123pan/files?name=${file}`, {
+  const upload = () => request(`/api/123pan/files?name=${file}`, {
     method: 'POST', headers: { ...guestHeaders, 'Content-Type': 'text/plain' }, body: 'hello',
   });
+  const put = await upload();
   assert.equal(put.status, 201);
   assert.equal(put.headers.get('Access-Control-Allow-Origin'), '*');
   assert.equal((await put.json()).file.id, file);
   assert.ok(uploaded);
 
-  publishedRevision = 'fixture-revision';
+  const uploadedResource = await store.getResource(file);
+  assert.equal(uploadedResource.file.id, file);
+  assert.equal(uploadedResource.redirect.url, downloadUrl);
+  assert.equal(uploadedResource.redirect.revision, uploadedResource.file.revision);
+  assert.equal(locatorRequests, 1);
+  const callsAfterUpload = fetchDav.mock.callCount();
+  const issued = await request(`/api/123pan/files/content-link?id=${file}`, { headers: session });
+  assert.equal(issued.status, 200);
+  const { url } = await issued.json();
+  for (const path of [url, `${url}&download=1`]) {
+    const response = await request(path);
+    assert.equal(response.status, 302);
+    assert.equal(response.headers.get('Location'), downloadUrl);
+  }
+  assert.equal(fetchDav.mock.callCount(), callsAfterUpload);
+
+  publishedRevision = uploadedResource.file.revision;
+  await store.publish(file, publishedRevision);
   const davDeleted = await request(davFile, guestDelete);
   assert.equal(davDeleted.status, 204);
   assert.equal(davDeleted.headers.get('Access-Control-Allow-Origin'), '*');
   assert.equal(uploaded, false);
   assert.deepEqual(r2Deletes, [file]);
+  const deletedResource = await store.getResource(file);
+  assert.equal(deletedResource.shareRevision, undefined);
+  assert.equal(deletedResource.file, undefined);
+  assert.equal(deletedResource.redirect, undefined);
   const callsAfterDelete = fetchDav.mock.callCount();
   const oldShare = await request(`/123pan/${encodeURIComponent(file)}`);
   assert.equal(oldShare.status, 404);
   assert.equal((await oldShare.json()).error.code, 'share_not_found');
   assert.equal(fetchDav.mock.callCount(), callsAfterDelete);
 
+  locatorAvailable = false;
+  assert.equal((await upload()).status, 201);
+  assert.equal(locatorRequests, 2);
+  const withoutRedirect = await store.getResource(file);
+  assert.equal(withoutRedirect.file.id, file);
+  assert.equal(withoutRedirect.redirect, undefined);
+  assert.equal(withoutRedirect.shareRevision, undefined);
+
   await setEnabled(settingsPath('123pan'), false);
   assert.equal((await request(davFile, guestDelete)).status, 403);
+});
+
+test('rename and move warm the destination and remove the old 123 cloud cache and share', async (t) => {
+  const { env, store } = sqliteShareFixture(t);
+  const targetFolder = 'target/';
+  const files = new Set(['original.txt']);
+  const etag = '"relocation-fixture-version"';
+  const locations = (id) => `${downloadUrl}&file=${encodeURIComponent(id)}`;
+  const locatorRequests = [];
+  const fetchDav = mockDav(t, ({ url, method, headers, redirect }) => {
+    assert.ok(url.pathname.startsWith(endpoint.pathname));
+    const id = url.pathname.slice(endpoint.pathname.length);
+    if (method === 'PROPFIND') {
+      assert.equal(headers.get('Depth'), '0');
+      const folder = id === '' || id === targetFolder;
+      return folder || files.has(id)
+        ? propertyResponse(resource(url.pathname, { folder, etag: folder ? undefined : etag }))
+        : new Response(null, { status: 404 });
+    }
+    assert.ok(files.has(id));
+    if (method === 'GET') {
+      assert.equal(headers.get('If-Match'), etag);
+      assert.equal(redirect, 'manual');
+      locatorRequests.push(id);
+      return new Response(null, { status: 302, headers: { Location: locations(id) } });
+    }
+    assert.equal(method, 'MOVE');
+    assert.equal(headers.get('Overwrite'), 'F');
+    const destination = new URL(headers.get('Destination'));
+    assert.equal(destination.origin, endpoint.origin);
+    assert.ok(destination.pathname.startsWith(endpoint.pathname));
+    files.delete(id);
+    files.add(destination.pathname.slice(endpoint.pathname.length));
+    return new Response(null, { status: 201 });
+  });
+
+  const headers = { Authorization: `Bearer ${await signIn()}`, 'Content-Type': 'application/json' };
+  const post = (action, body) => app.request(`/api/123pan/files/${action}`, {
+    method: 'POST', headers, body: JSON.stringify(body),
+  }, env);
+  const operations = [
+    { action: 'rename', input: { id: 'original.txt', name: 'renamed.txt' }, destination: 'renamed.txt' },
+    { action: 'move', input: { id: 'renamed.txt', folder: targetFolder }, destination: `${targetFolder}renamed.txt` },
+  ];
+  for (const { action, input, destination } of operations) {
+    const published = await post('share-link', { id: input.id });
+    assert.equal(published.status, 201);
+    const { url: oldShare } = await published.json();
+    assert.equal((await app.request(oldShare, {}, env)).status, 302);
+    assert.equal((await store.getResource(input.id)).redirect.url, locations(input.id));
+
+    const relocated = await post(action, input);
+    assert.equal(relocated.status, 200);
+    assert.equal((await relocated.json()).file.id, destination);
+    const old = await store.getResource(input.id);
+    assert.equal(old.file, undefined);
+    assert.equal(old.redirect, undefined);
+    assert.equal(old.shareRevision, undefined);
+    const next = await store.getResource(destination);
+    assert.equal(next.file.id, destination);
+    assert.equal(next.redirect.url, locations(destination));
+    assert.equal(next.redirect.revision, next.file.revision);
+
+    const afterRelocation = fetchDav.mock.callCount();
+    const missing = await app.request(oldShare, {}, env);
+    assert.equal(missing.status, 404);
+    assert.equal((await missing.json()).error.code, 'share_not_found');
+    const issued = await app.request(`/api/123pan/files/content-link?${new URLSearchParams({ id: destination })}`, { headers }, env);
+    assert.equal(issued.status, 200);
+    const { url } = await issued.json();
+    const download = await app.request(`${url}&download=1`, {}, env);
+    assert.equal(download.status, 302);
+    assert.equal(download.headers.get('Location'), locations(destination));
+    assert.equal(fetchDav.mock.callCount(), afterRelocation);
+  }
+  assert.deepEqual(locatorRequests, ['original.txt', 'renamed.txt', 'target/renamed.txt']);
 });

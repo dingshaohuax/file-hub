@@ -1,6 +1,6 @@
 import { collectFileViewerRendererPlugins, coreLiteRendererDefinitions, createRendererRegistry, resolveFileViewerRendererDefinition } from '@file-viewer/core';
 import { Alert, Spin } from 'antd';
-import { Component, lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import type { ViewerOptions, ViewerState } from '@file-viewer/react';
 import { configuredFileViewerRenderers } from 'virtual:file-viewer-renderers';
@@ -22,6 +22,11 @@ const nativeAudioTypes = new Set(['aac', 'flac', 'm4a', 'mp3', 'oga', 'ogg', 'op
 const nativeVideoTypes = new Set(['m4v', 'mov', 'mp4', 'ogv', 'webm']);
 const textAliases = new Set(['bat', 'cmd', 'fish', 'ps1', 'text', 'zsh']);
 const sourceTypes = new Set(['html', 'htm', 'm3u8']);
+
+interface PreviewRecovery {
+  refreshUrl: string;
+  proxyUrl: string;
+}
 
 const viewerOptions: ViewerOptions = {
   ai: false,
@@ -95,15 +100,16 @@ async function readPreview(url: string, signal: AbortSignal, redirect: RequestRe
   return new Blob(chunks);
 }
 
-async function readBufferedPreview(url: string, fallbackUrl: string | undefined, signal: AbortSignal) {
-  try {
-    return await readPreview(url, signal, fallbackUrl ? 'follow' : 'error');
-  } catch (error) {
-    if (!fallbackUrl || signal.aborted || (error instanceof Error && (error.name === 'AbortError' || error.message === tooLarge))) {
-      throw error;
+async function readBufferedPreview(url: string, recovery: PreviewRecovery | undefined, signal: AbortSignal) {
+  if (!recovery) return readPreview(url, signal);
+  for (const target of [url, recovery.refreshUrl]) {
+    try {
+      return await readPreview(target, signal, 'follow');
+    } catch (error) {
+      if (signal.aborted || (error instanceof Error && (error.name === 'AbortError' || error.message === tooLarge))) throw error;
     }
-    return readPreview(fallbackUrl, signal);
   }
+  return readPreview(recovery.proxyUrl, signal);
 }
 
 function blockViewerLinks(event: MouseEvent) {
@@ -115,13 +121,13 @@ function blockViewerLinks(event: MouseEvent) {
   }
 }
 
-function BufferedPreview({ url, fallbackUrl, file, type }: { url: string; fallbackUrl?: string; file: StoredFile; type?: string }) {
+function BufferedPreview({ url, recovery, file, type }: { url: string; recovery?: PreviewRecovery; file: StoredFile; type?: string }) {
   const [source, setSource] = useState<File>();
   const [error, setError] = useState<string>();
 
   useEffect(() => {
     const controller = new AbortController();
-    readBufferedPreview(url, fallbackUrl, controller.signal).then((blob) => {
+    readBufferedPreview(url, recovery, controller.signal).then((blob) => {
       if (!controller.signal.aborted) setSource(new File([blob], file.name));
     }).catch((problem: unknown) => {
       if (!controller.signal.aborted) {
@@ -129,7 +135,7 @@ function BufferedPreview({ url, fallbackUrl, file, type }: { url: string; fallba
       }
     });
     return () => controller.abort();
-  }, [url, fallbackUrl, file.name]);
+  }, [url, recovery, file.name]);
 
   const handleViewerState = useCallback((state: ViewerState) => {
     if (state.error) setError(renderError);
@@ -149,16 +155,16 @@ function BufferedPreview({ url, fallbackUrl, file, type }: { url: string; fallba
   );
 }
 
-function useNativePreview(url: string, fallbackUrl?: string) {
-  const [attempt, setAttempt] = useState<'direct' | 'fallback' | 'failed'>('direct');
-  const src = attempt === 'fallback' ? fallbackUrl : url;
-  const onError = () => setAttempt(attempt === 'direct' && fallbackUrl ? 'fallback' : 'failed');
-  return { src, onError, failed: attempt === 'failed' };
+function useNativePreview(url: string, recovery?: PreviewRecovery) {
+  const [attempt, setAttempt] = useState(0);
+  const urls = recovery ? [url, recovery.refreshUrl, recovery.proxyUrl] : [url];
+  const onError = () => setAttempt((current) => current === attempt ? current + 1 : current);
+  return { src: urls[attempt], onError };
 }
 
-function ImagePreview({ url, fallbackUrl, name }: { url: string; fallbackUrl?: string; name: string }) {
-  const { src, onError, failed } = useNativePreview(url, fallbackUrl);
-  if (failed) return <PreviewNotice message={renderError} danger />;
+function ImagePreview({ url, recovery, name }: { url: string; recovery?: PreviewRecovery; name: string }) {
+  const { src, onError } = useNativePreview(url, recovery);
+  if (!src) return <PreviewNotice message={renderError} danger />;
 
   return (
     <div className="preview-media">
@@ -174,9 +180,9 @@ function ImagePreview({ url, fallbackUrl, name }: { url: string; fallbackUrl?: s
   );
 }
 
-function MediaPreview({ url, fallbackUrl, kind }: { url: string; fallbackUrl?: string; kind: 'audio' | 'video' }) {
-  const { src, onError, failed } = useNativePreview(url, fallbackUrl);
-  if (failed) return <PreviewNotice message={renderError} danger />;
+function MediaPreview({ url, recovery, kind }: { url: string; recovery?: PreviewRecovery; kind: 'audio' | 'video' }) {
+  const { src, onError } = useNativePreview(url, recovery);
+  if (!src) return <PreviewNotice message={renderError} danger />;
 
   const Media = kind;
   return (
@@ -193,10 +199,10 @@ function MediaPreview({ url, fallbackUrl, kind }: { url: string; fallbackUrl?: s
   );
 }
 
-function PreviewContent({ file, url, fallbackUrl }: { file: StoredFile; url: string; fallbackUrl?: string }) {
+function PreviewContent({ file, url, recovery }: { file: StoredFile; url: string; recovery?: PreviewRecovery }) {
   const extension = /\.([a-z0-9]+)$/i.exec(file.name)?.[1]?.toLowerCase() ?? '';
-  if (nativeAudioTypes.has(extension)) return <MediaPreview url={url} fallbackUrl={fallbackUrl} kind="audio" />;
-  if (nativeVideoTypes.has(extension)) return <MediaPreview url={url} fallbackUrl={fallbackUrl} kind="video" />;
+  if (nativeAudioTypes.has(extension)) return <MediaPreview url={url} recovery={recovery} kind="audio" />;
+  if (nativeVideoTypes.has(extension)) return <MediaPreview url={url} recovery={recovery} kind="video" />;
 
   const image = nativeImageTypes.has(extension);
   const renderer = resolveFileViewerRendererDefinition(previewRenderers, { filename: file.name });
@@ -206,14 +212,22 @@ function PreviewContent({ file, url, fallbackUrl }: { file: StoredFile; url: str
   }
   if (file.size > MAX_BUFFERED_BYTES) return <PreviewNotice message={tooLarge} />;
   if (file.size === 0) return <PreviewNotice message="文件为空，可以下载原文件。" />;
-  if (image) return <ImagePreview url={url} fallbackUrl={fallbackUrl} name={file.name} />;
-  return <BufferedPreview file={file} url={url} fallbackUrl={fallbackUrl} type={textPreview ? 'txt' : undefined} />;
+  if (image) return <ImagePreview url={url} recovery={recovery} name={file.name} />;
+  return <BufferedPreview file={file} url={url} recovery={recovery} type={textPreview ? 'txt' : undefined} />;
 }
 
-export default function FilePreview({ file, contentUrl, fallbackUrl }: {
+export default function FilePreview({ file, contentUrl, recoverPan123Redirect }: {
   file: StoredFile;
   contentUrl: string;
-  fallbackUrl?: string;
+  recoverPan123Redirect?: boolean;
 }) {
-  return <PreviewContent key={contentUrl} file={file} url={contentUrl} fallbackUrl={fallbackUrl} />;
+  const recovery = useMemo(() => {
+    if (!recoverPan123Redirect) return undefined;
+    const refresh = new URL(contentUrl);
+    refresh.searchParams.set('refresh', '1');
+    const proxy = new URL(contentUrl);
+    proxy.searchParams.set('proxy', '1');
+    return { refreshUrl: refresh.href, proxyUrl: proxy.href };
+  }, [contentUrl, recoverPan123Redirect]);
+  return <PreviewContent key={contentUrl} file={file} url={contentUrl} recovery={recovery} />;
 }

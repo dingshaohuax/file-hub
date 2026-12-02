@@ -15,6 +15,7 @@ import { listProviders } from '../api';
 import { clearSession } from '../auth-session';
 import { FilesPanel } from '../components/files-panel';
 import { GuestOperationsSwitch } from '../components/guest-operations-switch';
+import { Pan123SettingsButton } from '../components/pan123-settings';
 import { storageGuidePath, storagePath, storageRoutes } from '../routes/storage-paths';
 import { errorMessage } from '../utils/error-message';
 
@@ -106,7 +107,7 @@ export function StoragePage({ providerId }: { providerId?: string }) {
           <div className="page-heading storage-page-heading">
             <h1>文件管理</h1>
             <div className="storage-page-actions">
-              {selectedProvider && (
+              {selectedProvider && selectedProvider.id !== '123pan' && (
                 <div className="guest-operations-control" title={guestOperationsDescription}>
                   <span id="guest-operations-label">免登录操作</span>
                   <span id="guest-operations-description" hidden>{guestOperationsDescription}</span>
@@ -118,6 +119,7 @@ export function StoragePage({ providerId }: { providerId?: string }) {
                   />
                 </div>
               )}
+              {selectedProvider?.id === '123pan' && <Pan123SettingsButton />}
               <Button icon={<ApiOutlined />} onClick={() => navigate(storageGuidePath(providerId) ?? storageRoutes[0].guidePath)}>
                 API 接入说明
               </Button>

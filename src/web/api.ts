@@ -7,6 +7,7 @@ import type {
 } from '../shared/storage';
 import type { LoginResponse, SessionResponse } from '../shared/auth';
 import type { GuestOperationsSettings } from '../shared/guest-operations';
+import type { Pan123SyncMode, Pan123SyncSettings } from '../shared/pan123-sync';
 import { isPan123PagePath, pan123SharePath } from '../shared/paths';
 import { clearSession, getSession, getSessionSignal } from './auth-session';
 
@@ -81,6 +82,21 @@ export function getGuestOperationsSettings(provider: string, signal: AbortSignal
 
 export function updateGuestOperationsSettings(provider: string, settings: GuestOperationsSettings, signal: AbortSignal) {
   return request<GuestOperationsSettings>(`${providerPath(provider)}/settings/guest-operations`, { ...jsonRequest(settings, 'PUT'), signal });
+}
+
+const pan123SyncPath = '/api/123pan/settings/sync';
+
+export function getPan123SyncState(signal: AbortSignal) {
+  return request<Pan123SyncSettings>(pan123SyncPath, { signal });
+}
+
+export function updatePan123Sync(enabled: boolean, signal: AbortSignal) {
+  return request<Pan123SyncSettings>(pan123SyncPath, { ...jsonRequest({ enabled }, 'PUT'), signal });
+}
+
+export function runPan123Sync(signal: AbortSignal, mode: Pan123SyncMode = 'full') {
+  const path = mode === 'incremental' ? `${pan123SyncPath}?mode=incremental` : pan123SyncPath;
+  return request<Pan123SyncSettings>(path, { method: 'POST', signal });
 }
 
 export function listProviders(signal: AbortSignal) {

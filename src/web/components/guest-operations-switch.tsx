@@ -72,8 +72,6 @@ export function GuestOperationsSwitch({ providerId, labelId, descriptionId }: {
       aria-describedby={descriptionId}
       checked={settings.enabled}
       loading={saving}
-      checkedChildren="已启用"
-      unCheckedChildren="已关闭"
       onChange={changeSetting}
     />
   );

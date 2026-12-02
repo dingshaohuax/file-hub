@@ -3,6 +3,7 @@ import type { Element } from '@xmldom/xmldom';
 import type { FilePage, StorageFolder, StoredFile } from '../shared/storage';
 import type { WorkerEnv } from './env';
 import { RequestError } from './errors/request-error';
+import type { Pan123ResourceVersion } from './pan123-share-store';
 import type { StorageAdapter, UploadBody } from './storage';
 import { resolveRange, type StoredContent } from './utils/file-content';
 import { readBoundedBody } from './utils/request';
@@ -12,6 +13,7 @@ const davNamespace = 'DAV:';
 const davHostname = /^webdav(?:-\d+\.pd1)?\.123pan\.cn$/;
 const downloadHostname = /(^|\.)(123pan\.(cn|com)|pd1\.cjjd19\.com)$/;
 const redirectStatuses = [301, 302, 303, 307, 308];
+const warmRedirectTimeoutMs = 8000;
 export const PAN123_ROOT_NAME = 'file-hub';
 const endpoint = new URL(`https://webdav.123pan.cn/webdav/${PAN123_ROOT_NAME}/`);
 const properties = `<?xml version="1.0" encoding="utf-8"?>
@@ -22,6 +24,10 @@ interface DavEntry {
   id: string;
   folder: boolean;
   properties: Map<string, Element>;
+}
+
+export interface Pan123ListedResource extends Pan123ResourceVersion {
+  etag?: string;
 }
 
 function upstreamError() {
@@ -122,15 +128,22 @@ function toFile(entry: DavEntry): StoredFile {
   return { id: entry.id, name: basename(entry.id), size, uploadedAt: new Date(date).toISOString() };
 }
 
-function etag(entry: DavEntry) {
-  const value = entry.properties.get('getetag')?.textContent?.trim();
-  return value && /^"[^"\r\n]*"$/.test(value) ? value : undefined;
+function strongEtag(value: string | undefined) {
+  return value && /^"[\x21\x23-\x7E\x80-\xFF]*"$/.test(value) ? value : undefined;
 }
 
-function shareRevision(entry: DavEntry) {
-  const file = toFile(entry);
+function etag(entry: DavEntry) {
+  return strongEtag(entry.properties.get('getetag')?.textContent?.trim());
+}
+
+function shareRevision(entry: DavEntry, file = toFile(entry)) {
   const modifiedAt = entry.properties.get('getlastmodified')?.textContent?.trim();
   return sha256(JSON.stringify([file.size, file.uploadedAt, modifiedAt, etag(entry)]));
+}
+
+async function resourceVersion(entry: DavEntry, file = toFile(entry)): Promise<Pan123ListedResource> {
+  const tag = etag(entry);
+  return { id: file.id, size: file.size, revision: await shareRevision(entry, file), ...(tag && { etag: tag }) };
 }
 
 export class Pan123WebDav implements StorageAdapter {
@@ -146,18 +159,29 @@ export class Pan123WebDav implements StorageAdapter {
   }
 
   async list(folder: string): Promise<FilePage> {
-    const { entry, members } = await this.propfind(folder, true, 1);
+    return (await this.listWithResources(folder)).page;
+  }
+
+  async listWithResources(folder: string): Promise<{ page: FilePage; resources: Pan123ListedResource[]; complete: boolean }> {
+    const { entry, members, responseCount } = await this.propfind(folder, true, 1);
     if (!entry || !entry.folder) throw unavailableFolder();
     const files: StoredFile[] = [];
     const folders: StorageFolder[] = [];
+    const resources: Array<Promise<Pan123ListedResource>> = [];
     for (const member of members) {
       if (member.folder) {
         folders.push({ id: member.id, name: basename(member.id) });
       } else {
-        files.push(toFile(member));
+        const file = toFile(member);
+        files.push(file);
+        resources.push(resourceVersion(member, file));
       }
     }
-    return { files, ...(folders.length && { folders }) };
+    return {
+      page: { files, ...(folders.length && { folders }) },
+      resources: await Promise.all(resources),
+      complete: responseCount === members.length + 1,
+    };
   }
 
   async createFile(
@@ -216,6 +240,11 @@ export class Pan123WebDav implements StorageAdapter {
     return shareRevision(await this.requireFile(id));
   }
 
+  async getResourceVersion(id: string) {
+    const { entry } = await this.propfind(id, false, 0);
+    return entry && !entry.folder ? resourceVersion(entry) : undefined;
+  }
+
   async getDownloadRedirect(id: string, rangeHeader?: string) {
     if (!rangeHeader) return this.downloadRedirect(id);
 
@@ -227,20 +256,36 @@ export class Pan123WebDav implements StorageAdapter {
     return this.downloadRedirect(entry.id, headers);
   }
 
+  async getListedRedirect(file: Pick<Pan123ListedResource, 'id' | 'revision' | 'etag'>): Promise<string | undefined> {
+    const signal = AbortSignal.timeout(warmRedirectTimeoutMs);
+    const tag = strongEtag(file.etag);
+    if (tag) return this.downloadRedirect(file.id, { 'If-Match': tag }, signal);
+
+    const { url } = await this.getVerifiedRedirect(file.id, undefined, file.revision, signal);
+    return url;
+  }
+
   async openShareLink(id: string, revision: string) {
-    const entry = await this.requireFile(id);
-    if (await shareRevision(entry) !== revision) {
-      throw new RequestError(403, 'share_file_changed', '文件已变更，需要分享者重新分享。');
-    }
-    const tag = etag(entry);
-    const target = await this.downloadRedirect(entry.id, tag ? { 'If-Match': tag } : undefined);
-    if (target) return target;
+    const { file, url } = await this.getVerifiedRedirect(id, undefined, revision);
+    if (url) return { file, url };
     throw new RequestError(503, 'pan123_share_unavailable', '123 网盘暂未返回此文件的下载地址。');
   }
 
-  private async downloadRedirect(id: string, headers?: HeadersInit) {
+  async getVerifiedRedirect(id: string, rangeHeader?: string, revision?: string, signal?: AbortSignal) {
+    const entry = await this.requireFile(id, signal);
+    const file = await resourceVersion(entry);
+    if (revision !== undefined && file.revision !== revision) {
+      throw new RequestError(403, 'share_file_changed', '文件已变更，需要分享者重新分享。');
+    }
+    if (rangeHeader) resolveRange(rangeHeader, file.size);
+    const tag = etag(entry);
+    const url = await this.downloadRedirect(entry.id, tag ? { 'If-Match': tag } : undefined, signal);
+    return { file, url };
+  }
+
+  private async downloadRedirect(id: string, headers?: HeadersInit, signal?: AbortSignal) {
     const url = this.url(id, false);
-    const response = await this.request(url, { headers });
+    const response = await this.request(url, { headers, signal });
     if (redirectStatuses.includes(response.status)) {
       const target = await this.readRedirect(response, url);
       if (!davHostname.test(target.hostname)) return target.href;
@@ -353,8 +398,8 @@ export class Pan123WebDav implements StorageAdapter {
     checkStatus(response, folder ? unavailableFolder : unavailableFile);
   }
 
-  private async requireFile(id: string) {
-    const { entry } = await this.propfind(id, false, 0);
+  private async requireFile(id: string, signal?: AbortSignal) {
+    const { entry } = await this.propfind(id, false, 0, signal);
     if (!entry || entry.folder) throw unavailableFile();
     return entry;
   }
@@ -403,12 +448,13 @@ export class Pan123WebDav implements StorageAdapter {
     }
   }
 
-  private async propfind(id: string, folder: boolean, depth: 0 | 1) {
+  private async propfind(id: string, folder: boolean, depth: 0 | 1, signal?: AbortSignal) {
     const url = this.url(id, folder);
     const response = await this.request(url, {
       method: 'PROPFIND',
       headers: { Depth: String(depth), 'Content-Type': 'application/xml; charset=utf-8' },
       body: properties,
+      signal,
     });
     if (response.status !== 207) {
       await response.body?.cancel();

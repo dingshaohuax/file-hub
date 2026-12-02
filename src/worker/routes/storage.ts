@@ -5,9 +5,10 @@ import type { CreateFolderResponse, FilePage, StorageProvidersResponse, UploadRe
 import { signContentLink, verifyContentLink } from '../auth';
 import type { WorkerEnv } from '../env';
 import { RequestError } from '../errors/request-error';
-import { getPan123ShareStore } from '../pan123-share-store';
-import { createPan123Storage } from '../pan123-webdav';
-import { getStorageProviders } from '../storage';
+import { pan123RedirectExpiresAt, privatePan123Redirect, sharedPan123Redirect, tryPan123Cache } from '../pan123-redirect';
+import { findPan123ShareStore, getPan123ShareStore } from '../pan123-share-store';
+import { createPan123Storage, Pan123WebDav } from '../pan123-webdav';
+import { getStorageProviders, type StorageAdapter } from '../storage';
 import { fileContentResponse } from '../utils/file-content';
 import { readBoundedBody, readMutationBody, requireSameOrigin } from '../utils/request';
 
@@ -31,7 +32,19 @@ export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
   app.get('/api/:provider/files', async (c) => {
     const adapter = requireStorage(c.env, c.req.param('provider'));
     const folder = readFolderId(c.req.query('folder'));
-    const page = await adapter.list(folder, readCursor(c.req.query('cursor')));
+    const requestedCursor = readCursor(c.req.query('cursor'));
+    const store = adapter instanceof Pan123WebDav ? findPan123ShareStore(c.env) : undefined;
+    let page: FilePage;
+    if (store && adapter instanceof Pan123WebDav) {
+      const epoch = await tryPan123Cache(() => store.getResourceEpoch());
+      const result = await adapter.listWithResources(folder);
+      page = result.page;
+      if (epoch !== undefined && result.complete) {
+        await tryPan123Cache(() => store.reconcileDirectory(folder, result.resources, epoch));
+      }
+    } else {
+      page = await adapter.list(folder, requestedCursor);
+    }
     const cursor = page.cursor ? btoa(encodeURIComponent(page.cursor)) : undefined;
     return c.json<FilePage>({ files: page.files, ...(page.folders && { folders: page.folders }), ...(cursor && { cursor }) });
   });
@@ -51,6 +64,7 @@ export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
     if (!file) {
       throw new RequestError(409, 'file_exists', '已有同名文件，请重命名后再上传。');
     }
+    await updatePan123Resources(c.env, adapter, [], file.id);
 
     return c.json<UploadResponse>({ file }, 201);
   });
@@ -67,7 +81,15 @@ export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
     requireSameOrigin(c.req.raw);
     const adapter = requireStorage(c.env, c.req.param('provider'));
     const input = await readMutationBody(c.req.raw);
-    const file = await adapter.moveFile(readEntryId(input.id), readFolderId(input.folder));
+    const id = readEntryId(input.id);
+    const share = await readPan123Share(c.env, adapter, id);
+    const file = await adapter.moveFile(id, readFolderId(input.folder));
+    if (file.id !== id) {
+      await Promise.all([
+        updatePan123Resources(c.env, adapter, [id], file.id),
+        share?.store.revoke(id, share.revision),
+      ]);
+    }
     return c.json<UploadResponse>({ file });
   });
 
@@ -75,7 +97,15 @@ export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
     requireSameOrigin(c.req.raw);
     const adapter = requireStorage(c.env, c.req.param('provider'));
     const input = await readMutationBody(c.req.raw);
-    const file = await adapter.renameFile(readEntryId(input.id), readName(input.name, '文件'));
+    const id = readEntryId(input.id);
+    const share = await readPan123Share(c.env, adapter, id);
+    const file = await adapter.renameFile(id, readName(input.name, '文件'));
+    if (file.id !== id) {
+      await Promise.all([
+        updatePan123Resources(c.env, adapter, [id], file.id),
+        share?.store.revoke(id, share.revision),
+      ]);
+    }
     return c.json<UploadResponse>({ file });
   });
 
@@ -98,7 +128,8 @@ export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
     const id = await verifyContentLink(c.req.query('ticket'), provider, c.env);
     const range = c.req.header('Range');
     if (provider === '123pan' && c.req.query('proxy') !== '1') {
-      const target = await requirePan123Storage(c.env).getDownloadRedirect(id, range);
+      const target = await privatePan123Redirect(requirePan123Storage(c.env), findPan123ShareStore(c.env),
+        id, range, c.req.query('refresh') === '1');
       if (target) return downloadRedirectResponse(target);
     }
     const adapter = requireStorage(c.env, provider, true);
@@ -127,9 +158,10 @@ export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
     const id = readSharePath(pathname);
     const adapter = requirePan123Storage(c.env);
     const shares = getPan123ShareStore(c.env);
-    const revision = await shares.getRevision(id);
+    const snapshot = await tryPan123Cache(() => shares.getResource(id));
+    const revision = snapshot ? snapshot.shareRevision : await shares.getRevision(id);
     if (!revision) throw missingShare();
-    const target = await adapter.openShareLink(id, revision);
+    const target = await sharedPan123Redirect(adapter, shares, id, revision, snapshot, c.req.query('refresh') === '1');
     if (await shares.getRevision(id) !== revision) throw missingShare();
     return downloadRedirectResponse(target);
   });
@@ -142,6 +174,7 @@ export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
     const shares = provider === '123pan' && c.env.PAN123_SHARES ? getPan123ShareStore(c.env) : undefined;
     const revision = await shares?.getRevision(id);
     await adapter.deleteFile(id);
+    await updatePan123Resources(c.env, adapter, [id]);
     if (revision) await shares?.revoke(id, revision);
     return c.body(null, 204);
   });
@@ -151,6 +184,45 @@ export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
     const adapter = requireStorage(c.env, c.req.param('provider'));
     await adapter.deleteFolder(readEntryId(c.req.query('id')));
     return c.body(null, 204);
+  });
+}
+
+async function readPan123Share(env: WorkerEnv['Bindings'], adapter: StorageAdapter, id: string) {
+  const store = adapter instanceof Pan123WebDav ? findPan123ShareStore(env) : undefined;
+  if (store) {
+    const revision = await store.getRevision(id);
+    if (revision) return { store, revision };
+  }
+}
+
+async function updatePan123Resources(env: WorkerEnv['Bindings'], adapter: StorageAdapter, remove: string[], id?: string) {
+  if (!(adapter instanceof Pan123WebDav)) return;
+  const store = findPan123ShareStore(env);
+  if (!store) return;
+  await tryPan123Cache(() => store.updateResources(id ? [...remove, id] : remove, []));
+  if (!id) return;
+
+  // WebDAV has already committed the mutation. A failed cache refresh must not turn it into a failed write.
+  await tryPan123Cache(async () => {
+    const epoch = await store.getResourceEpoch();
+    const file = await adapter.getResourceVersion(id);
+    if (!file) return;
+
+    let url: string | undefined;
+    try {
+      url = await adapter.getListedRedirect(file);
+    } catch (error) {
+      if (error instanceof RequestError && ['file_not_found', 'share_file_changed'].includes(error.code)) return;
+    }
+    if (url) {
+      const now = Date.now();
+      const expiresAt = pan123RedirectExpiresAt(url, now);
+      if (expiresAt > now) {
+        await store.putRedirect(id, epoch, { url, expiresAt, revision: file.revision }, file);
+        return;
+      }
+    }
+    await store.applyFile(id, file, epoch);
   });
 }
 

@@ -4,6 +4,7 @@ import { RequestError } from '../errors/request-error';
 import { noStore } from '../middleware/no-store';
 import { registerAuthRoutes } from './auth';
 import { registerGuestOperationsSettingsRoutes } from './guest-operations-settings';
+import { registerPan123SyncRoutes } from './pan123-sync';
 import { registerStorageRoutes } from './storage';
 
 export function registerRoutes(app: Hono<WorkerEnv>): void {
@@ -11,6 +12,7 @@ export function registerRoutes(app: Hono<WorkerEnv>): void {
 
   registerAuthRoutes(app);
   registerGuestOperationsSettingsRoutes(app);
+  registerPan123SyncRoutes(app);
   registerStorageRoutes(app);
 
   app.all('/api/*', () => {

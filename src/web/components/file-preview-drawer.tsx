@@ -50,8 +50,6 @@ export function FilePreviewDrawer({ file, contentUrl, privateProvider, onDownloa
   }, [privateProvider, file.id]);
 
   const previewUrl = contentUrl ?? privateContent?.url;
-  const fallbackUrl = privateProvider === '123pan' && privateContent?.url ? new URL(privateContent.url) : undefined;
-  fallbackUrl?.searchParams.set('proxy', '1');
   return (
     <Drawer
       open
@@ -76,7 +74,7 @@ export function FilePreviewDrawer({ file, contentUrl, privateProvider, onDownloa
       ) : previewUrl ? (
         <PreviewErrorBoundary>
           <Suspense fallback={loadingPreview}>
-            <FilePreview file={file} contentUrl={previewUrl} fallbackUrl={fallbackUrl?.href} />
+            <FilePreview file={file} contentUrl={previewUrl} recoverPan123Redirect={!contentUrl && privateProvider === '123pan'} />
           </Suspense>
         </PreviewErrorBoundary>
       ) : loadingPreview}
