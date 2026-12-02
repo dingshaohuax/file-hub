@@ -64,17 +64,14 @@ PDF、Office 等需要在页面内读取文件内容的预览格式，要求 R2 
 
 ## 接入 123 网盘
 
-在 123 云盘根目录下准备 `file-hub` 文件夹。在「工具中心 → 第三方挂载」中添加应用，只给 `file-hub` 文件夹授予「读写」权限，复制服务器地址、用户名和应用密码。File Hub 将 `/file-hub` 作为 123 网盘入口的顶层目录，所有文件操作都在该目录内完成。[123 云盘官方配置教程](https://www.weibo.com/ttarticle/p/show?id=2309405214103219339373)
+在 123 云盘根目录下准备 `file-hub` 文件夹。在「工具中心 → 第三方挂载」中添加应用，只给 `file-hub` 文件夹授予「读写」权限，复制用户名和应用密码。Worker 固定访问 `https://webdav.123pan.cn/webdav/file-hub/`，所有文件操作都在该目录内完成。[123 云盘官方配置教程](https://www.weibo.com/ttarticle/p/show?id=2309405214103219339373)
 
 本地在项目根目录的 `.dev.vars` 添加以下配置，重启 `pnpm dev` 后重新加载管理页。部署时在 Cloudflare Worker 的「变量和密钥」中添加同名 Secret。
 
 ```dotenv
-PAN123_WEBDAV_URL="https://webdav.123pan.cn/webdav/file-hub/"
 PAN123_WEBDAV_USERNAME="应用页面显示的用户名"
 PAN123_WEBDAV_PASSWORD="生成的应用密码"
 ```
-
-服务器地址填 123 云盘提供的 `/webdav` 地址也可以，Worker 会定位到其下的 `file-hub`。
 
 123 网盘支持浏览目录、上传、预览、下载、新建文件夹、移动和重命名文件，以及删除文件和空文件夹。目录内容一次性加载，单个文件上传上限为 50 MiB。预览和下载通过 File Hub 使用 15 分钟内有效的同源链接，并受当前登录会话到期时间限制。
 

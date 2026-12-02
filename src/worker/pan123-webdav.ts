@@ -13,7 +13,7 @@ const davHostname = /^webdav(?:-\d+\.pd1)?\.123pan\.cn$/;
 const downloadHostname = /(^|\.)(123pan\.(cn|com)|pd1\.cjjd19\.com)$/;
 const redirectStatuses = [301, 302, 303, 307, 308];
 export const PAN123_ROOT_NAME = 'file-hub';
-const mountPath = `/webdav/${PAN123_ROOT_NAME}/`;
+const endpoint = new URL(`https://webdav.123pan.cn/webdav/${PAN123_ROOT_NAME}/`);
 const properties = `<?xml version="1.0" encoding="utf-8"?>
 <D:propfind xmlns:D="DAV:"><D:prop><D:resourcetype/><D:getcontentlength/><D:creationdate/>
 <D:getlastmodified/><D:getcontenttype/><D:getetag/></D:prop></D:propfind>`;
@@ -440,19 +440,8 @@ export class Pan123WebDav implements StorageAdapter {
 }
 
 export function createPan123Storage(env: WorkerEnv['Bindings']) {
-  const { PAN123_WEBDAV_URL: endpoint, PAN123_WEBDAV_USERNAME: user, PAN123_WEBDAV_PASSWORD: password } = env;
+  const { PAN123_WEBDAV_USERNAME: user, PAN123_WEBDAV_PASSWORD: password } = env;
   const username = user?.trim();
-  if (!endpoint || !username || username.includes(':') || !password) return;
-  try {
-    const url = new URL(endpoint);
-    const path = url.pathname.replace(/\/$/, '');
-    if (url.protocol === 'https:' && davHostname.test(url.hostname) &&
-        !url.username && !url.password && !url.port && !url.search && !url.hash &&
-        (path === '/webdav' || path === mountPath.slice(0, -1))) {
-      url.pathname = mountPath;
-      return new Pan123WebDav(url, username, password);
-    }
-  } catch {
-    // Invalid configuration leaves the provider unavailable.
-  }
+  if (!username || username.includes(':') || !password) return;
+  return new Pan123WebDav(endpoint, username, password);
 }

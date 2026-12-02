@@ -43,7 +43,6 @@ const workerEnv = {
   ...davCredentials,
   FILE_HUB_PASSWORD: 'fixture-login',
   FILE_HUB_SESSION_SECRET: 'fixture-independent-session-signing-value',
-  PAN123_WEBDAV_URL: new URL('/webdav/', endpoint).href,
 };
 const downloadUrl = 'https://edge.pd1.cjjd19.com/signed/download?signature=fixture';
 const modifiedAt = 'Tue, 10 Mar 2026 03:00:00 GMT';
@@ -105,7 +104,7 @@ function mockDav(t, respond, { allowDownloadRedirect = false } = {}) {
   });
 }
 
-test('mounts only file-hub for base and explicit folder URLs, and decodes names once', async (t) => {
+test('uses the fixed file-hub mount with just credentials and decodes names once', async (t) => {
   const filename = '合同 100%.txt';
   const encodedFile = `${endpoint.pathname}${encodeURIComponent(filename)}`;
   const folderName = '报价 & 备注';
@@ -113,7 +112,7 @@ test('mounts only file-hub for base and explicit folder URLs, and decodes names 
   mockDav(t, ({ url, method, headers }) => {
     assert.equal(method, 'PROPFIND');
     assert.equal(headers.get('Depth'), '1');
-    assert.equal(url.pathname.replace(/\/$/, ''), endpoint.pathname.slice(0, -1));
+    assert.equal(url.href, endpoint.href);
     return propertyResponse(
       resource(endpoint.pathname, { folder: true }),
       resource(escapedFolder, { folder: true }),
@@ -125,22 +124,18 @@ test('mounts only file-hub for base and explicit folder URLs, and decodes names 
     );
   });
 
-  for (const path of ['/webdav', '/webdav/', '/webdav/file-hub', '/webdav/file-hub/']) {
-    const storage = createPan123Storage({ ...davCredentials, PAN123_WEBDAV_URL: new URL(path, endpoint).href });
-    assert.ok(storage);
-    const page = await storage.list('');
-    assert.deepEqual(page.files, [{ id: filename, name: filename, size: 5, uploadedAt: new Date(modifiedAt).toISOString() }]);
-    assert.deepEqual(page.folders, [{ id: `${folderName}/`, name: folderName }]);
-  }
-  assert.equal(createPan123Storage({
-    ...davCredentials,
-    PAN123_WEBDAV_URL: new URL('/webdav/another-folder/', endpoint).href,
-  }), undefined);
+  assert.equal(createPan123Storage({ ...davCredentials, PAN123_WEBDAV_USERNAME: undefined }), undefined);
+  assert.equal(createPan123Storage({ ...davCredentials, PAN123_WEBDAV_PASSWORD: undefined }), undefined);
+  const storage = createPan123Storage(davCredentials);
+  assert.ok(storage);
+  const page = await storage.list('');
+  assert.deepEqual(page.files, [{ id: filename, name: filename, size: 5, uploadedAt: new Date(modifiedAt).toISOString() }]);
+  assert.deepEqual(page.folders, [{ id: `${folderName}/`, name: folderName }]);
 });
 
 test('rejects absolute IDs and dot traversal without sending a DAV request', async (t) => {
   const fetchDav = mockDav(t, () => assert.fail('invalid ID reached the DAV server'));
-  const storage = createPan123Storage({ ...davCredentials, PAN123_WEBDAV_URL: endpoint.href });
+  const storage = createPan123Storage(davCredentials);
   assert.ok(storage);
   const invalidId = { code: 'invalid_id', status: 400 };
   for (const folder of ['../', 'nested/../../', '/webdav/', new URL('/webdav/', endpoint).href]) {
