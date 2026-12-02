@@ -13,10 +13,9 @@ import { Button, Dropdown, Spin } from 'antd';
 import type { MenuProps } from 'antd';
 import { useRef, useState } from 'react';
 import type { DragEvent } from 'react';
-import type { StorageFolder, StoredFile } from '../shared/storage';
+import type { StorageFolder, StoredFile } from '../../shared/storage';
+import { formatSize } from '../utils/format-size';
 
-const sizeUnits = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-const sizeFormat = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: 1 });
 const dateFormat = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric',
   month: '2-digit',
@@ -26,11 +25,6 @@ const dateFormat = new Intl.DateTimeFormat('zh-CN', {
   hourCycle: 'h23',
 });
 const fileDragType = 'application/x-file-hub-file';
-
-export function formatSize(bytes: number) {
-  const unit = Math.min(Math.floor(Math.log2(Math.max(1, bytes)) / 10), sizeUnits.length - 1);
-  return `${sizeFormat.format(bytes / 1024 ** unit)} ${sizeUnits[unit]}`;
-}
 
 function EntryMenu({ name, items, disabled }: {
   name: string;

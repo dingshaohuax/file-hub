@@ -1,10 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { FilePage } from '../shared/storage';
-import { listFiles } from './api';
-
-export function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : '请求失败，请重试。';
-}
+import type { FilePage } from '../../shared/storage';
+import { listFiles } from '../api';
+import { errorMessage } from '../utils/error-message';
 
 function mergeEntries<T extends { id: string }>(current: T[], next: T[]) {
   const entries = new Map(current.map((entry) => [entry.id, entry]));

@@ -1,15 +1,17 @@
 import { FolderOutlined, HomeOutlined } from '@ant-design/icons';
 import { Alert, Breadcrumb, Button, Form, Input, Modal, Spin } from 'antd';
 import { useState } from 'react';
-import type { StorageFolder, StoredFile } from '../shared/storage';
-import { errorMessage, useFolderPage } from './useFolderPage';
+import type { StorageFolder, StoredFile } from '../../shared/storage';
+import { useFolderPage } from '../hooks/use-folder-page';
+import { errorMessage } from '../utils/error-message';
 
-export function FolderBreadcrumb({ folders, onNavigate, disabled = false }: {
+export function FolderBreadcrumb({ folders, rootName, onNavigate, disabled = false }: {
   folders: StorageFolder[];
+  rootName: string;
   onNavigate: (depth: number) => void;
   disabled?: boolean;
 }) {
-  const entries = [{ id: '', name: '根目录' }, ...folders];
+  const entries = [{ id: '', name: rootName }, ...folders];
   return (
     <Breadcrumb
       className="folder-breadcrumb"
@@ -128,9 +130,10 @@ export function RenameFileDialog({ file, hasPublicLink, busy, onClose, onSubmit 
   );
 }
 
-export function MoveFileDialog({ file, provider, sourcePath, busy, onClose, onSubmit }: DialogProps & {
+export function MoveFileDialog({ file, provider, rootName, sourcePath, busy, onClose, onSubmit }: DialogProps & {
   file: StoredFile;
   provider: string;
+  rootName: string;
   sourcePath: StorageFolder[];
   onSubmit: (file: StoredFile, destination?: string) => Promise<boolean>;
 }) {
@@ -166,7 +169,7 @@ export function MoveFileDialog({ file, provider, sourcePath, busy, onClose, onSu
       confirmLoading={busy}
     >
       <p className="file-dialog-name" title={file.name}>{file.name}</p>
-      <FolderBreadcrumb folders={path} disabled={busy} onNavigate={(depth) => {
+      <FolderBreadcrumb folders={path} rootName={rootName} disabled={busy} onNavigate={(depth) => {
         setError('');
         setPath(path.slice(0, depth));
       }} />

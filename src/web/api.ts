@@ -6,6 +6,7 @@ import type {
   UploadResponse,
 } from '../shared/storage';
 import type { LoginResponse, SessionResponse } from '../shared/auth';
+import type { GuestOperationsSettings } from '../shared/guest-operations';
 import { clearSession, getSession, getSessionSignal } from './auth-session';
 
 export class ApiRequestError extends Error {
@@ -48,20 +49,20 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
 }
 
 function providerPath(provider: string) {
-  return `/api/providers/${encodeURIComponent(provider)}`;
+  return `/api/${encodeURIComponent(provider)}`;
 }
 
-function jsonPost(body: object): RequestInit {
+function jsonRequest(body: object, method: 'POST' | 'PUT' = 'POST'): RequestInit {
   return {
-    method: 'POST',
+    method,
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
   };
 }
 
 export async function login(password: string, signal: AbortSignal): Promise<LoginResponse> {
-  const response = await fetch('/api/auth/login', {
-    ...jsonPost({ password }),
+  const response = await fetch('/api/login', {
+    ...jsonRequest({ password }),
     signal,
     cache: 'no-store',
     redirect: 'error',
@@ -71,6 +72,14 @@ export async function login(password: string, signal: AbortSignal): Promise<Logi
 
 export function validateSession(signal: AbortSignal) {
   return request<SessionResponse>('/api/auth/session', { signal });
+}
+
+export function getGuestOperationsSettings(signal: AbortSignal) {
+  return request<GuestOperationsSettings>('/api/settings/guest-operations', { signal });
+}
+
+export function updateGuestOperationsSettings(settings: GuestOperationsSettings, signal: AbortSignal) {
+  return request<GuestOperationsSettings>('/api/settings/guest-operations', { ...jsonRequest(settings, 'PUT'), signal });
 }
 
 export function listProviders(signal: AbortSignal) {
@@ -84,6 +93,17 @@ export function listFiles(provider: string, signal: AbortSignal, folder?: string
   return request<FilePage>(`${providerPath(provider)}/files${query.size ? `?${query}` : ''}`, { signal });
 }
 
+export async function getPrivateContentUrl(provider: string, id: string, signal: AbortSignal) {
+  const query = new URLSearchParams({ id });
+  const response = await request<{ url?: unknown } | null>(`${providerPath(provider)}/files/content-link?${query}`, { signal });
+  const path = response?.url;
+  if (typeof path === 'string' && path.startsWith('/private-content/')) {
+    const url = new URL(path, window.location.origin);
+    if (url.origin === window.location.origin && url.pathname.startsWith('/private-content/')) return url;
+  }
+  throw new ApiRequestError('文件访问链接无效。');
+}
+
 export function uploadFile(provider: string, file: File, folder?: string) {
   const query = new URLSearchParams({ name: file.name });
   if (folder) query.set('folder', folder);
@@ -94,15 +114,15 @@ export function uploadFile(provider: string, file: File, folder?: string) {
 }
 
 export function createFolder(provider: string, name: string, folder?: string) {
-  return request<CreateFolderResponse>(`${providerPath(provider)}/folders`, jsonPost({ name, folder }));
+  return request<CreateFolderResponse>(`${providerPath(provider)}/folders`, jsonRequest({ name, folder }));
 }
 
 export function moveFile(provider: string, id: string, folder?: string) {
-  return request<UploadResponse>(`${providerPath(provider)}/files/move`, jsonPost({ id, folder }));
+  return request<UploadResponse>(`${providerPath(provider)}/files/move`, jsonRequest({ id, folder }));
 }
 
 export function renameFile(provider: string, id: string, name: string) {
-  return request<UploadResponse>(`${providerPath(provider)}/files/rename`, jsonPost({ id, name }));
+  return request<UploadResponse>(`${providerPath(provider)}/files/rename`, jsonRequest({ id, name }));
 }
 
 export async function deleteEntry(provider: string, id: string, kind: 'file' | 'folder') {

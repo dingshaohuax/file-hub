@@ -2,7 +2,7 @@ import { Alert, Spin } from 'antd';
 import { Component, lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import type { ViewerOptions, ViewerState } from '@file-viewer/react';
-import type { StoredFile } from '../shared/storage';
+import type { StoredFile } from '../../shared/storage';
 
 const DocumentViewer = lazy(async () => {
   const [viewer] = await Promise.all([

@@ -1,4 +1,4 @@
-import { RequestError } from './errors';
+import { RequestError } from '../errors/request-error';
 
 // Keep records created by earlier versions out of the file manager.
 const shareMetadataPrefix = '.file-hub-shares/';

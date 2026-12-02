@@ -4,6 +4,8 @@ export interface StorageProviderInfo {
   available: boolean;
   maxUploadBytes?: number;
   publicBaseUrl?: string;
+  privateContent?: boolean;
+  rootName?: string;
 }
 
 export interface StoredFile {

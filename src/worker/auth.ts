@@ -1,7 +1,7 @@
 import { sign, verify } from 'hono/jwt';
 import { timingSafeEqual } from 'hono/utils/buffer';
 import type { LoginResponse } from '../shared/auth';
-import { RequestError } from './errors';
+import { RequestError } from './errors/request-error';
 
 export interface AuthBindings {
   FILE_HUB_PASSWORD?: string;
@@ -9,7 +9,9 @@ export interface AuthBindings {
 }
 
 const issuer = 'file-hub';
+const contentIssuer = 'file-hub/private-content/file-hub';
 const sessionDurationSeconds = 24 * 60 * 60;
+const contentLinkDurationSeconds = 15 * 60;
 
 function requireAuthConfig(env: AuthBindings) {
   const { FILE_HUB_PASSWORD: password, FILE_HUB_SESSION_SECRET: sessionSecret } = env;
@@ -40,4 +42,21 @@ export async function verifySession(authorization: string | undefined, env: Auth
     });
   }
   return payload.exp * 1000;
+}
+
+export async function signContentLink(provider: string, id: string, sessionExpiresAt: number, env: AuthBindings) {
+  const { sessionSecret } = requireAuthConfig(env);
+  const exp = Math.min(Math.floor(sessionExpiresAt / 1000), Math.floor(Date.now() / 1000) + contentLinkDurationSeconds);
+  return sign({ iss: contentIssuer, provider, id, exp }, sessionSecret, 'HS256');
+}
+
+export async function verifyContentLink(token: string | undefined, provider: string, env: AuthBindings) {
+  const { sessionSecret } = requireAuthConfig(env);
+  const payload = token && token.length <= 18000
+    ? await verify(token, sessionSecret, { alg: 'HS256', iss: contentIssuer }).catch(() => undefined)
+    : undefined;
+  if (payload?.provider !== provider || typeof payload.id !== 'string' || typeof payload.exp !== 'number') {
+    throw new RequestError(403, 'invalid_content_link', '文件链接无效或已过期，请重新打开文件。');
+  }
+  return payload.id;
 }

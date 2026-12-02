@@ -1,0 +1,51 @@
+.login-page {
+  display: grid;
+  min-height: 100dvh;
+  place-items: center;
+  padding: clamp(16px, 5vw, 48px);
+  background:
+    radial-gradient(ellipse at 25% 0%, #eee9ff, transparent 55%),
+    #f7f8fb;
+}
+
+.login-card {
+  display: grid;
+  gap: 28px;
+  width: min(100%, 420px);
+  padding: clamp(24px, 7vw, 40px);
+  border: 1px solid #e4e7f0;
+  border-radius: 20px;
+  background: #fff;
+  box-shadow: 0 16px 42px #25245e12, 0 2px 6px #25245e08;
+}
+
+.login-header {
+  display: grid;
+  justify-items: start;
+  gap: 16px;
+}
+
+.login-icon {
+  display: grid;
+  width: 48px;
+  height: 48px;
+  place-items: center;
+  border-radius: 14px;
+  background: #5448ce;
+  color: #fff;
+  box-shadow: 0 3px 7px #5448ce2b;
+  font-size: 22px;
+}
+
+.login-header h1 {
+  margin: 0;
+  color: #202238;
+  font-size: clamp(26px, 5vw, 32px);
+  font-weight: 700;
+  line-height: 1.2;
+  letter-spacing: -.03em;
+}
+
+.login-page .login-error {
+  margin-bottom: 16px;
+}

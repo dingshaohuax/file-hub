@@ -1,14 +1,16 @@
 import { FolderAddOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons';
 import { Alert, Button, message } from 'antd';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
-import type { StorageFolder, StorageProviderInfo, StoredFile } from '../shared/storage';
-import { ApiRequestError, createFolder, deleteEntry, moveFile, renameFile, uploadFile } from './api';
-import { getSessionSignal } from './auth-session';
-import { DeleteEntryDialog, FolderBreadcrumb, MoveFileDialog, NewFolderDialog, RenameFileDialog } from './FileDialogs';
-import { FilePreviewDrawer } from './FilePreviewDrawer';
-import { FileTable, formatSize } from './FileTable';
-import { errorMessage, useFolderPage } from './useFolderPage';
+import type { StorageFolder, StorageProviderInfo, StoredFile } from '../../shared/storage';
+import { ApiRequestError, createFolder, deleteEntry, getPrivateContentUrl, moveFile, renameFile, uploadFile } from '../api';
+import { getSessionSignal } from '../auth-session';
+import { useFolderPage } from '../hooks/use-folder-page';
+import { errorMessage } from '../utils/error-message';
+import { formatSize } from '../utils/format-size';
+import { DeleteEntryDialog, FolderBreadcrumb, MoveFileDialog, NewFolderDialog, RenameFileDialog } from './file-dialogs';
+import { FilePreviewDrawer } from './file-preview-drawer';
+import { FileTable } from './file-table';
 
 type Dialog =
   | { type: 'create' }
@@ -38,27 +40,35 @@ function readDroppedFiles(transfer: DataTransfer) {
   return { files: items.length ? files : Array.from(transfer.files), errors };
 }
 
-export function FilesPanel({ provider, onBusyChange }: {
+export function FilesPanel({ provider, writeLocked, onBusyChange }: {
   provider: StorageProviderInfo;
+  writeLocked: boolean;
   onBusyChange: (busy: boolean) => void;
 }) {
   const [messageApi, messageHolder] = message.useMessage({ maxCount: 1 });
   const input = useRef<HTMLInputElement>(null);
   const busyRef = useRef(false);
   const dragDepth = useRef(0);
-  const [busy, setBusy] = useState(false);
+  const [writing, setWriting] = useState(false);
+  const busy = writing || writeLocked;
   const [path, setPath] = useState<StorageFolder[]>([]);
   const [uploadStatus, setUploadStatus] = useState('');
   const [uploadResult, setUploadResult] = useState<UploadResult>();
   const [actionResult, setActionResult] = useState<{ message: string; type: 'success' | 'error' }>();
   const [dragging, setDragging] = useState(false);
   const [dialog, setDialog] = useState<Dialog>();
-  const [preview, setPreview] = useState<{ file: StoredFile; url: string }>();
+  const [preview, setPreview] = useState<{ file: StoredFile; url?: string }>();
+  const downloadRequest = useRef<AbortController>(null);
+  const [downloading, setDownloading] = useState(false);
   const publicBaseUrl = provider.publicBaseUrl;
+  const rootName = provider.rootName ?? '根目录';
+  const hasContent = Boolean(publicBaseUrl || provider.privateContent);
   const currentFolder = path.at(-1);
   const { page, status, error: listError, load } = useFolderPage(provider.id, currentFolder?.id);
   const loading = status === 'loading';
   const listingMore = status === 'more';
+
+  useEffect(() => () => downloadRequest.current?.abort(), []);
 
   function navigate(next: StorageFolder[]) {
     if (busyRef.current) return;
@@ -68,9 +78,9 @@ export function FilesPanel({ provider, onBusyChange }: {
   }
 
   function startWrite() {
-    if (busyRef.current) return false;
+    if (busyRef.current || writeLocked) return false;
     busyRef.current = true;
-    setBusy(true);
+    setWriting(true);
     onBusyChange(true);
     setActionResult(undefined);
     return true;
@@ -78,7 +88,7 @@ export function FilesPanel({ provider, onBusyChange }: {
 
   function finishWrite() {
     busyRef.current = false;
-    setBusy(false);
+    setWriting(false);
     onBusyChange(false);
   }
 
@@ -94,7 +104,7 @@ export function FilesPanel({ provider, onBusyChange }: {
       return true;
     } catch (error) {
       if (sessionSignal.aborted) return false;
-      if (error instanceof ApiRequestError && error.code === 'move_incomplete') await load();
+      if (error instanceof ApiRequestError && ['move_incomplete', 'folder_delete_incomplete'].includes(error.code ?? '')) await load();
       throw error;
     } finally {
       finishWrite();
@@ -121,21 +131,49 @@ export function FilesPanel({ provider, onBusyChange }: {
   }
 
   function openPreview(file: StoredFile) {
-    const url = fileUrl(file);
-    if (url) setPreview({ file, url });
+    if (publicBaseUrl) {
+      const url = fileUrl(file);
+      if (url) setPreview({ file, url });
+    } else if (provider.privateContent) {
+      setPreview({ file });
+    }
   }
 
-  function downloadFile(file: StoredFile) {
-    const url = fileUrl(file);
+  function saveDownload(file: StoredFile, url: string | undefined, publicLink: boolean) {
     if (!url) return;
     const link = document.createElement('a');
     link.href = url;
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
+    if (publicLink) {
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+    }
     link.download = file.name;
     document.body.append(link);
     link.click();
     link.remove();
+  }
+
+  async function downloadFile(file: StoredFile) {
+    if (publicBaseUrl) {
+      saveDownload(file, fileUrl(file), true);
+      return;
+    }
+    if (!provider.privateContent || downloadRequest.current) return;
+    const request = new AbortController();
+    const signal = AbortSignal.any([request.signal, getSessionSignal()]);
+    downloadRequest.current = request;
+    setDownloading(true);
+    try {
+      const url = await getPrivateContentUrl(provider.id, file.id, signal);
+      if (signal.aborted) return;
+      url.searchParams.set('download', '1');
+      saveDownload(file, url.href, false);
+    } catch (error) {
+      if (!signal.aborted) void messageApi.error(errorMessage(error));
+    } finally {
+      downloadRequest.current = null;
+      if (!request.signal.aborted) setDownloading(false);
+    }
   }
 
   async function copyPublicLink(file: StoredFile) {
@@ -153,7 +191,7 @@ export function FilesPanel({ provider, onBusyChange }: {
   async function handleUpload(files: File[], target = currentFolder, skipped: string[] = []) {
     if ((!files.length && !skipped.length) || !startWrite()) return;
     const sessionSignal = getSessionSignal();
-    const destination = target?.name ?? '根目录';
+    const destination = target?.name ?? rootName;
     const errors = [...skipped];
     let succeeded = 0;
     setUploadResult(undefined);
@@ -193,7 +231,7 @@ export function FilesPanel({ provider, onBusyChange }: {
     if (!event.dataTransfer.types.includes('Files')) return;
     event.preventDefault();
     dragDepth.current += 1;
-    if (!busyRef.current) setDragging(true);
+    if (!busy) setDragging(true);
   }
 
   function endDrag(event: DragEvent) {
@@ -261,6 +299,7 @@ export function FilesPanel({ provider, onBusyChange }: {
       </section>
 
       <div role="status" className={uploadStatus ? 'upload-status' : undefined}>{uploadStatus}</div>
+      {downloading && <div role="status" className="upload-status">正在准备下载…</div>}
       {uploadResult && (
         <Alert
           className="upload-result"
@@ -302,7 +341,7 @@ export function FilesPanel({ provider, onBusyChange }: {
           </div>
         </div>
         <div className="files-panel-path">
-          <FolderBreadcrumb folders={path} disabled={busy} onNavigate={(depth) => navigate(path.slice(0, depth))} />
+          <FolderBreadcrumb folders={path} rootName={rootName} disabled={busy} onNavigate={(depth) => navigate(path.slice(0, depth))} />
         </div>
         {listError && <Alert className="list-error" type="error" showIcon title={listError} />}
         {(!listError || page) && (
@@ -312,8 +351,8 @@ export function FilesPanel({ provider, onBusyChange }: {
             loading={loading}
             disabled={busy}
             onOpenFolder={(folder) => navigate([...path, folder])}
-            onPreview={publicBaseUrl ? openPreview : undefined}
-            onDownload={publicBaseUrl ? downloadFile : undefined}
+            onPreview={hasContent ? openPreview : undefined}
+            onDownload={hasContent ? (file) => void downloadFile(file) : undefined}
             onCopyPublicLink={publicBaseUrl ? (file) => void copyPublicLink(file) : undefined}
             onRename={(file) => setDialog({ type: 'rename', file })}
             onChooseDestination={(file) => setDialog({ type: 'move', file })}
@@ -339,7 +378,7 @@ export function FilesPanel({ provider, onBusyChange }: {
         )} />
       )}
       {dialog?.type === 'move' && (
-        <MoveFileDialog file={dialog.file} sourcePath={path} provider={provider.id} busy={busy} onClose={closeDialog} onSubmit={move} />
+        <MoveFileDialog file={dialog.file} sourcePath={path} provider={provider.id} rootName={rootName} busy={busy} onClose={closeDialog} onSubmit={move} />
       )}
       {dialog?.type === 'rename' && (
         <RenameFileDialog
@@ -360,6 +399,9 @@ export function FilesPanel({ provider, onBusyChange }: {
           key={preview.file.id}
           file={preview.file}
           contentUrl={preview.url}
+          privateProvider={preview.url ? undefined : provider.id}
+          onDownload={preview.url ? undefined : () => void downloadFile(preview.file)}
+          downloading={downloading}
           onClose={() => setPreview(undefined)}
         />
       )}

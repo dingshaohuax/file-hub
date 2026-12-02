@@ -1,5 +1,5 @@
-import { RequestError } from './errors';
-import type { StoredFile } from '../shared/storage';
+import type { StoredFile } from '../../shared/storage';
+import { RequestError } from '../errors/request-error';
 
 export interface ByteRange {
   start: number;

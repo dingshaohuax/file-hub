@@ -1,14 +1,16 @@
 import type { FilePage, StorageFolder, StoredFile } from '../shared/storage';
-import { RequestError } from './errors';
-import { resolveRange, type StoredContent } from './file-content';
-import { checkFileId, checkStorageKey, isShareMetadataKey } from './storage-key';
+import type { WorkerEnv } from './env';
+import { RequestError } from './errors/request-error';
+import { createPan123Storage, PAN123_ROOT_NAME } from './pan123-webdav';
+import { resolveRange, type StoredContent } from './utils/file-content';
+import { checkFileId, checkStorageKey, isShareMetadataKey } from './utils/storage-key';
 
 export type UploadBody = ReadableStream<Uint8Array> | ArrayBuffer | null;
 
-interface StorageAdapter {
+export interface StorageAdapter {
   maxUploadBytes: number;
   list(folder: string, cursor?: string): Promise<FilePage>;
-  createFile(folder: string, name: string, body: UploadBody, contentType?: string): Promise<StoredFile | null>;
+  createFile(folder: string, name: string, body: UploadBody, contentType?: string, contentLength?: number): Promise<StoredFile | null>;
   createFolder(folder: string, name: string): Promise<StorageFolder>;
   moveFile(id: string, folder: string): Promise<StoredFile>;
   renameFile(id: string, name: string): Promise<StoredFile>;
@@ -21,6 +23,8 @@ interface StorageProvider {
   id: string;
   name: string;
   adapter?: StorageAdapter;
+  privateContent?: boolean;
+  rootName?: string;
 }
 
 const R2_MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
@@ -206,9 +210,9 @@ class R2Storage implements StorageAdapter {
   }
 }
 
-export function getStorageProviders(bucket?: R2Bucket): StorageProvider[] {
+export function getStorageProviders(env: WorkerEnv['Bindings']): StorageProvider[] {
   return [
-    { id: 'r2', name: 'Cloudflare R2', adapter: bucket ? new R2Storage(bucket) : undefined },
-    { id: '123pan', name: '123 网盘' },
+    { id: 'r2', name: 'Cloudflare R2', adapter: env.FILES ? new R2Storage(env.FILES) : undefined },
+    { id: '123pan', name: '123 网盘', adapter: createPan123Storage(env), privateContent: true, rootName: PAN123_ROOT_NAME },
   ];
 }
