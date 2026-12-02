@@ -9,3 +9,4 @@ app.onError(handleError);
 
 export default app;
 export { GuestOperationsStore } from './guest-operations-store';
+export { Pan123ShareStore } from './pan123-share-store';

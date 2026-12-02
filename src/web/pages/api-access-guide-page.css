@@ -104,3 +104,7 @@
   font-size: 13px;
   white-space: pre-wrap;
 }
+
+.api-guide-page pre + button {
+  margin-top: 8px;
+}

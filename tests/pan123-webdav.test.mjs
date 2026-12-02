@@ -39,11 +39,31 @@ const davCredentials = {
   PAN123_WEBDAV_USERNAME: 'fixture-user',
   PAN123_WEBDAV_PASSWORD: 'fixture-password',
 };
+const workerEnv = {
+  ...davCredentials,
+  FILE_HUB_PASSWORD: 'fixture-login',
+  FILE_HUB_SESSION_SECRET: 'fixture-independent-session-signing-value',
+  PAN123_WEBDAV_URL: new URL('/webdav/', endpoint).href,
+};
 const downloadUrl = 'https://edge.pd1.cjjd19.com/signed/download?signature=fixture';
 const modifiedAt = 'Tue, 10 Mar 2026 03:00:00 GMT';
 
 function adapter() {
   return new Pan123WebDav(new URL(endpoint), 'fixture-user', 'fixture-password');
+}
+
+function workerRequest(path, options) {
+  return app.request(path, options, workerEnv);
+}
+
+async function signIn() {
+  const response = await workerRequest('/api/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: workerEnv.FILE_HUB_PASSWORD }),
+  });
+  assert.equal(response.status, 200);
+  return (await response.json()).token;
 }
 
 function resource(href, { folder = false, size = 5 } = {}) {
@@ -74,13 +94,14 @@ function mockDav(t, respond, { allowDownloadRedirect = false } = {}) {
     const method = options?.method ?? (input instanceof Request ? input.method : 'GET');
     const headers = new Headers(options?.headers ?? (input instanceof Request ? input.headers : undefined));
     const body = options?.body ?? (input instanceof Request ? input.body : null);
+    const redirect = options?.redirect ?? (input instanceof Request ? input.redirect : 'follow');
     if (allowDownloadRedirect && url.href === downloadUrl) {
       assert.equal(headers.get('Authorization'), null);
     } else {
       assert.equal(url.origin, endpoint.origin);
       assert.equal(headers.get('Authorization'), `Basic ${btoa('fixture-user:fixture-password')}`);
     }
-    return respond({ url, method, headers, body });
+    return respond({ url, method, headers, body, redirect });
   });
 }
 
@@ -276,7 +297,6 @@ test('restores a folder if a concurrent upload arrived before the move', async (
 test('requires a session to issue a link and scopes the resulting ticket to one file', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const filename = 'private content.txt';
-  const davRoot = new URL('/webdav/', endpoint);
   const filePath = `${endpoint.pathname}${encodeURIComponent(filename)}`;
   const fetchDav = mockDav(t, ({ url, method, headers }) => {
     assert.equal(url.pathname, filePath);
@@ -288,29 +308,14 @@ test('requires a session to issue a link and scopes the resulting ticket to one 
       headers: { 'Content-Range': 'bytes 1-3/5', 'Content-Length': '3', 'Content-Type': 'text/plain' },
     });
   });
-  const env = {
-    ...davCredentials,
-    FILE_HUB_PASSWORD: 'fixture-login',
-    FILE_HUB_SESSION_SECRET: 'fixture-independent-session-signing-value',
-    PAN123_WEBDAV_URL: davRoot.href,
-  };
-  const request = (path, options) => app.request(path, options, env);
+  const request = workerRequest;
   const linkEndpoint = `/api/123pan/files/content-link?${new URLSearchParams({ id: filename })}`;
 
   const unauthenticated = await request(linkEndpoint);
   assert.equal(unauthenticated.status, 401);
   assert.equal((await request('/private-content/123pan')).status, 403);
-  assert.equal((await request('/api/123pan/files?id=other.txt', {
-    method: 'DELETE', headers: { 'Allow-Guest': 'true' },
-  })).status, 401);
 
-  const login = await request('/api/login', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ password: env.FILE_HUB_PASSWORD }),
-  });
-  assert.equal(login.status, 200);
-  const { token } = await login.json();
+  const token = await signIn();
   const session = { headers: { Authorization: `Bearer ${token}` } };
   const providerList = await request('/api/providers', session);
   assert.equal(providerList.status, 200);
@@ -319,7 +324,7 @@ test('requires a session to issue a link and scopes the resulting ticket to one 
   assert.equal(privateProvider.available, true);
   assert.equal(privateProvider.privateContent, true);
   assert.equal(privateProvider.rootName, 'file-hub');
-  const unconfigured = await app.request('/api/providers', session, { ...env, PAN123_WEBDAV_PASSWORD: '' });
+  const unconfigured = await app.request('/api/providers', session, { ...workerEnv, PAN123_WEBDAV_PASSWORD: '' });
   assert.equal(unconfigured.status, 200);
   const { providers: unconfiguredProviders } = await unconfigured.json();
   const unavailable = unconfiguredProviders.find(({ id }) => id === '123pan');
@@ -354,4 +359,273 @@ test('requires a session to issue a link and scopes the resulting ticket to one 
   t.mock.timers.tick(16 * 60 * 1000);
   assert.equal((await request(link)).status, 403);
   assert.equal(fetchDav.mock.callCount(), 2);
+});
+
+test('only published paths permanently redirect to the approved 123 cloud download', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const id = '资料 & 附件/封面 100%.txt';
+  const encodedPath = id.split('/').map(encodeURIComponent).join('/');
+  const expectedPath = `/share/123pan/${encodedPath}`;
+  const davPath = `${endpoint.pathname}${encodedPath}`;
+  let location = downloadUrl;
+  let size = 5;
+  const fetchDav = mockDav(t, ({ url, method, headers, redirect }) => {
+    assert.equal(url.pathname, davPath);
+    assert.equal(redirect, 'manual');
+    if (method === 'PROPFIND') {
+      assert.equal(headers.get('Depth'), '0');
+      return propertyResponse(resource(davPath, { size }));
+    }
+    assert.equal(method, 'GET');
+    return new Response(null, { status: 302, headers: { Location: location } });
+  });
+
+  const revisions = new Map();
+  const store = {
+    async publish(fileId, revision) {
+      revisions.set(fileId, revision);
+    },
+    async getRevision(fileId) {
+      return revisions.get(fileId) ?? null;
+    },
+  };
+  const env = {
+    ...workerEnv,
+    PAN123_WEBDAV_USERNAME: ` ${workerEnv.PAN123_WEBDAV_USERNAME} `,
+    PAN123_SHARES: {
+      getByName(username) {
+        assert.equal(username, workerEnv.PAN123_WEBDAV_USERNAME);
+        return store;
+      },
+    },
+  };
+  const request = (path, options) => app.request(path, options, env);
+
+  const path = '/api/123pan/files/share-link';
+  const input = {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id }),
+  };
+  assert.equal((await request(path, input)).status, 401);
+  const authorization = { Authorization: `Bearer ${await signIn()}` };
+  const authenticated = { ...input, headers: { ...input.headers, ...authorization } };
+  const crossOrigin = await request(path, {
+    ...authenticated,
+    headers: { ...authenticated.headers, Origin: 'https://other.example' },
+  });
+  assert.equal(crossOrigin.status, 403);
+  const privateLink = await request(`/api/123pan/files/content-link?${new URLSearchParams({ id })}`, {
+    headers: authorization,
+  });
+  assert.equal(privateLink.status, 200);
+  const unpublished = await request(expectedPath);
+  assert.equal(unpublished.status, 404);
+  assert.equal((await unpublished.json()).error.code, 'share_not_found');
+  assert.equal(revisions.size, 0);
+  assert.equal(fetchDav.mock.callCount(), 0);
+
+  const result = await request(path, authenticated);
+  assert.equal(result.status, 201);
+  assert.deepEqual(await result.json(), { url: expectedPath });
+  assert.equal(revisions.size, 1);
+  assert.equal(typeof revisions.get(id), 'string');
+  const callsAfterPublication = fetchDav.mock.callCount();
+  assert.equal(callsAfterPublication, 1);
+
+  const unsharedSibling = await request(`${expectedPath}.different`);
+  assert.equal(unsharedSibling.status, 404);
+  assert.equal((await unsharedSibling.json()).error.code, 'share_not_found');
+  assert.equal(fetchDav.mock.callCount(), callsAfterPublication);
+
+  const redirect = await request(expectedPath);
+  assert.equal(redirect.status, 302);
+  assert.equal(redirect.headers.get('Location'), downloadUrl);
+  assert.ok(redirect.headers.get('Cache-Control').split(/,\s*/).includes('no-store'));
+  assert.equal(redirect.headers.get('Referrer-Policy'), 'no-referrer');
+  assert.equal(fetchDav.mock.callCount(), callsAfterPublication + 2);
+
+  t.mock.timers.tick(30 * 24 * 60 * 60 * 1000);
+  const permanent = await request(expectedPath);
+  assert.equal(permanent.status, 302);
+  assert.equal(permanent.headers.get('Location'), downloadUrl);
+
+  location = 'https://edge.pd1.cjjd19.com.other.example/unsigned';
+  const blocked = await request(expectedPath);
+  assert.equal(blocked.status, 503);
+  assert.equal(blocked.headers.get('Location'), null);
+
+  const callsBeforeChange = fetchDav.mock.callCount();
+  size += 1;
+  location = downloadUrl;
+  const changed = await request(expectedPath);
+  assert.equal(changed.status, 403);
+  assert.equal((await changed.json()).error.code, 'share_file_changed');
+  assert.equal(fetchDav.mock.callCount(), callsBeforeChange + 1);
+});
+
+test('enables guest upload and deletion independently for R2 and 123 cloud', async (t) => {
+  const file = 'guest.txt';
+  const davPath = `${endpoint.pathname}${file}`;
+  let uploaded = false;
+  let publishedRevision = null;
+  const fetchDav = mockDav(t, async ({ url, method, headers, body }) => {
+    if (url.pathname === endpoint.pathname) {
+      assert.equal(method, 'PROPFIND');
+      return propertyResponse(resource(endpoint.pathname, { folder: true }));
+    }
+    assert.equal(url.pathname, davPath);
+    if (method === 'PROPFIND') {
+      assert.equal(headers.get('Depth'), '0');
+      return uploaded ? propertyResponse(resource(davPath)) : new Response(null, { status: 404 });
+    }
+    if (method === 'PUT') {
+      assert.equal(await new Response(body).text(), 'hello');
+      assert.equal(headers.get('If-None-Match'), '*');
+      uploaded = true;
+      return new Response(null, { status: 201 });
+    }
+    assert.equal(method, 'DELETE');
+    assert.ok(uploaded);
+    assert.equal(publishedRevision, 'fixture-revision');
+    uploaded = false;
+    return new Response(null, { status: 204 });
+  });
+
+  const settings = new Map();
+  const r2Deletes = [];
+  const env = {
+    ...workerEnv,
+    FILES: { async delete(id) { r2Deletes.push(id); } },
+    PAN123_SHARES: {
+      getByName(username) {
+        assert.equal(username, workerEnv.PAN123_WEBDAV_USERNAME);
+        return {
+          async getRevision(id) {
+            assert.equal(id, file);
+            return publishedRevision;
+          },
+          async revoke(id, revision) {
+            assert.equal(id, file);
+            assert.equal(revision, publishedRevision);
+            assert.equal(uploaded, false);
+            publishedRevision = null;
+          },
+        };
+      },
+    },
+    GUEST_OPERATIONS: {
+      getByName(name) {
+        assert.ok(name === 'settings' || name === 'settings:123pan');
+        return {
+          async getSettings() { return { enabled: settings.get(name) === true }; },
+          async setEnabled(enabled) {
+            settings.set(name, enabled);
+            return { enabled };
+          },
+        };
+      },
+    },
+  };
+  const request = (path, options) => app.request(path, options, env);
+  const session = { Authorization: `Bearer ${await signIn()}` };
+  const settingsPath = (provider) => `/api/${provider}/settings/guest-operations`;
+  const legacyR2Settings = '/api/settings/guest-operations';
+  const origin = 'https://guest.example';
+  const guestHeaders = { 'Allow-Guest': 'true', Origin: origin, 'Sec-Fetch-Site': 'cross-site' };
+  const guestDelete = { method: 'DELETE', headers: guestHeaders };
+  const r2File = `/api/r2/files?id=${file}`;
+  const davFile = `/api/123pan/files?id=${file}`;
+
+  async function readSettings(path) {
+    const response = await request(path, { headers: session });
+    assert.equal(response.status, 200);
+    return (await response.json()).enabled;
+  }
+
+  async function setEnabled(path, enabled) {
+    const response = await request(path, {
+      method: 'PUT', headers: { ...session, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { enabled });
+  }
+
+  for (const provider of ['r2', '123pan']) assert.equal(await readSettings(settingsPath(provider)), false);
+  for (const path of [r2File, davFile]) {
+    const disabled = await request(path, guestDelete);
+    assert.equal(disabled.status, 403);
+    assert.equal((await disabled.json()).error.code, 'guest_operations_disabled');
+  }
+
+  await setEnabled(legacyR2Settings, true);
+  assert.deepEqual([...settings], [['settings', true]]);
+  assert.equal(await readSettings(settingsPath('r2')), true);
+  assert.equal(await readSettings(settingsPath('123pan')), false);
+  const r2Deleted = await request(r2File, guestDelete);
+  assert.equal(r2Deleted.status, 204);
+  assert.equal(r2Deleted.headers.get('Access-Control-Allow-Origin'), '*');
+  assert.deepEqual(r2Deletes, [file]);
+  assert.equal((await request(davFile, guestDelete)).status, 403);
+
+  await setEnabled(settingsPath('123pan'), true);
+  assert.deepEqual([...settings], [['settings', true], ['settings:123pan', true]]);
+  await setEnabled(settingsPath('r2'), false);
+  assert.deepEqual([...settings], [['settings', false], ['settings:123pan', true]]);
+  assert.equal(await readSettings(legacyR2Settings), false);
+  assert.equal(await readSettings(settingsPath('123pan')), true);
+  assert.equal((await request(r2File, guestDelete)).status, 403);
+
+  const protectedRoutes = [
+    ['GET', '/api/123pan/files'],
+    ['POST', '/api/123pan/folders'],
+    ['DELETE', '/api/123pan/folders?id=folder%2F'],
+    ['POST', '/api/123pan/files/share-link'],
+    ['GET', settingsPath('123pan')],
+    ['PUT', settingsPath('123pan')],
+  ];
+  for (const [method, path] of protectedRoutes) {
+    assert.equal((await request(path, { method, headers: guestHeaders })).status, 401);
+  }
+  const invalidAuthorization = { ...guestHeaders, Authorization: 'Bearer invalid-token' };
+  assert.equal((await request(davFile, { method: 'DELETE', headers: invalidAuthorization })).status, 401);
+
+  const preflight = (method, headers = 'allow-guest, content-type') => request('/api/123pan/files', {
+    method: 'OPTIONS',
+    headers: { Origin: origin, 'Access-Control-Request-Method': method, 'Access-Control-Request-Headers': headers },
+  });
+  for (const method of ['POST', 'DELETE']) {
+    const allowed = await preflight(method);
+    assert.equal(allowed.status, 204);
+    assert.equal(allowed.headers.get('Access-Control-Allow-Origin'), '*');
+    assert.ok(allowed.headers.get('Access-Control-Allow-Methods').includes(method));
+    assert.match(allowed.headers.get('Access-Control-Allow-Headers'), /allow-guest/i);
+  }
+  assert.equal((await preflight('GET')).status, 403);
+  assert.equal((await preflight('POST', 'allow-guest, authorization')).status, 403);
+  assert.equal(fetchDav.mock.callCount(), 0);
+
+  const put = await request(`/api/123pan/files?name=${file}`, {
+    method: 'POST', headers: { ...guestHeaders, 'Content-Type': 'text/plain' }, body: 'hello',
+  });
+  assert.equal(put.status, 201);
+  assert.equal(put.headers.get('Access-Control-Allow-Origin'), '*');
+  assert.equal((await put.json()).file.id, file);
+  assert.ok(uploaded);
+
+  publishedRevision = 'fixture-revision';
+  const davDeleted = await request(davFile, guestDelete);
+  assert.equal(davDeleted.status, 204);
+  assert.equal(davDeleted.headers.get('Access-Control-Allow-Origin'), '*');
+  assert.equal(uploaded, false);
+  assert.deepEqual(r2Deletes, [file]);
+  const callsAfterDelete = fetchDav.mock.callCount();
+  const oldShare = await request(`/share/123pan/${encodeURIComponent(file)}`);
+  assert.equal(oldShare.status, 404);
+  assert.equal((await oldShare.json()).error.code, 'share_not_found');
+  assert.equal(fetchDav.mock.callCount(), callsAfterDelete);
+
+  await setEnabled(settingsPath('123pan'), false);
+  assert.equal((await request(davFile, guestDelete)).status, 403);
 });

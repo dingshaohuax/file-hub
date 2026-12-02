@@ -8,13 +8,26 @@ import { ApiAccessGuidePage } from '../pages/api-access-guide-page';
 import { LoginPage } from '../pages/login-page';
 import { StoragePage } from '../pages/storage-page';
 import { errorMessage } from '../utils/error-message';
-import { storageRoutes } from './storage-paths';
+import { storageGuidePath, storageRoutes } from './storage-paths';
 
 const protectedRoutes = [
   { path: '/', title: '文件管理', element: <StoragePage /> },
   ...storageRoutes.map(({ providerId, path }) => ({ path, title: '文件管理', element: <StoragePage providerId={providerId} /> })),
-  { path: '/api-access-guide', title: 'API 接入说明', element: <ApiAccessGuidePage /> },
+  ...storageRoutes.map((provider) => ({
+    path: provider.guidePath,
+    title: `${provider.name} API 接入说明`,
+    element: <ApiAccessGuidePage key={provider.providerId} provider={provider} />,
+  })),
+  { path: '/api-access-guide', title: 'API 接入说明', element: <LegacyApiGuideRedirect /> },
 ];
+
+function LegacyApiGuideRedirect() {
+  const { search, state } = useLocation();
+  const destination = storageGuidePath(state?.storageProvider)
+    ?? storageGuidePath(new URLSearchParams(search).get('provider'))
+    ?? storageRoutes[0].guidePath;
+  return <Navigate to={destination} replace />;
+}
 
 export function AppRoutes() {
   const { pathname, search, state } = useLocation();

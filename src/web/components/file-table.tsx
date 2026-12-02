@@ -47,6 +47,7 @@ interface FileTableProps {
   onPreview?: (file: StoredFile) => void;
   onDownload?: (file: StoredFile) => void;
   onCopyPublicLink?: (file: StoredFile) => void;
+  onCopyShareLink?: (file: StoredFile) => void;
   onRename: (file: StoredFile) => void;
   onChooseDestination: (file: StoredFile) => void;
   onDelete: (entry: StorageFolder | StoredFile, kind: 'file' | 'folder') => void;
@@ -56,7 +57,7 @@ interface FileTableProps {
 
 export function FileTable({
   files, folders, loading, disabled,
-  onOpenFolder, onPreview, onDownload, onCopyPublicLink, onRename, onChooseDestination, onDelete, onUploadTo, onMoveTo,
+  onOpenFolder, onPreview, onDownload, onCopyPublicLink, onCopyShareLink, onRename, onChooseDestination, onDelete, onUploadTo, onMoveTo,
 }: FileTableProps) {
   const draggedFile = useRef<StoredFile | null>(null);
   const [dropTarget, setDropTarget] = useState<string>();
@@ -137,6 +138,9 @@ export function FileTable({
               ] : []),
               ...(onCopyPublicLink ? [
                 { key: 'copy-public-link', label: '复制直链', icon: <GlobalOutlined />, onClick: () => onCopyPublicLink(file) },
+              ] : []),
+              ...(onCopyShareLink ? [
+                { key: 'copy-share-link', label: '复制分享直链', icon: <GlobalOutlined />, onClick: () => onCopyShareLink(file) },
               ] : []),
               ...(onDownload ? [
                 { key: 'download', label: '下载', icon: <DownloadOutlined />, onClick: () => onDownload(file) },

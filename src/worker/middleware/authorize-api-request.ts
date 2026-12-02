@@ -1,5 +1,5 @@
 import type { MiddlewareHandler } from 'hono';
-import { guestOperationHeader } from '../../shared/guest-operations';
+import { guestOperationHeader, guestOperationProviders } from '../../shared/guest-operations';
 import type { WorkerEnv } from '../env';
 import { RequestError } from '../errors/request-error';
 import { getGuestOperationsStore } from '../guest-operations-store';
@@ -8,7 +8,8 @@ import { requireSession } from './require-session';
 const guestHeaderName = guestOperationHeader.toLowerCase();
 
 export const authorizeApiRequest: MiddlewareHandler<WorkerEnv> = async (c, next) => {
-  if (c.req.path !== '/api/r2/files') {
+  const provider = guestOperationProviders.find((id) => c.req.path === `/api/${id}/files`);
+  if (!provider) {
     return requireSession(c, next);
   }
 
@@ -30,7 +31,7 @@ export const authorizeApiRequest: MiddlewareHandler<WorkerEnv> = async (c, next)
     }
   }
 
-  const { enabled } = await getGuestOperationsStore(c.env).getSettings();
+  const { enabled } = await getGuestOperationsStore(c.env, provider).getSettings();
   if (!enabled) {
     throw new RequestError(403, 'guest_operations_disabled', '免登录操作已关闭。');
   }

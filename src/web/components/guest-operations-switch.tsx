@@ -4,7 +4,11 @@ import type { GuestOperationsSettings } from '../../shared/guest-operations';
 import { getGuestOperationsSettings, updateGuestOperationsSettings } from '../api';
 import { errorMessage } from '../utils/error-message';
 
-export function GuestOperationsSwitch({ labelId, descriptionId }: { labelId: string; descriptionId: string }) {
+export function GuestOperationsSwitch({ providerId, labelId, descriptionId }: {
+  providerId: string;
+  labelId: string;
+  descriptionId: string;
+}) {
   const updateRequest = useRef<AbortController>(null);
   const [settings, setSettings] = useState<GuestOperationsSettings>();
   const [error, setError] = useState('');
@@ -15,7 +19,7 @@ export function GuestOperationsSwitch({ labelId, descriptionId }: { labelId: str
 
   useEffect(() => {
     const controller = new AbortController();
-    getGuestOperationsSettings(controller.signal)
+    getGuestOperationsSettings(providerId, controller.signal)
       .then((result) => {
         if (!controller.signal.aborted) setSettings(result);
       })
@@ -23,7 +27,7 @@ export function GuestOperationsSwitch({ labelId, descriptionId }: { labelId: str
         if (!controller.signal.aborted) setError(errorMessage(failure));
       });
     return () => controller.abort();
-  }, [retry]);
+  }, [providerId, retry]);
 
   async function changeSetting(enabled: boolean) {
     if (updateRequest.current) return;
@@ -31,7 +35,7 @@ export function GuestOperationsSwitch({ labelId, descriptionId }: { labelId: str
     updateRequest.current = controller;
     setSaving(true);
     try {
-      const result = await updateGuestOperationsSettings({ enabled }, controller.signal);
+      const result = await updateGuestOperationsSettings(providerId, { enabled }, controller.signal);
       if (!controller.signal.aborted) setSettings(result);
     } catch (failure) {
       if (!controller.signal.aborted) {

@@ -12,6 +12,10 @@
       {
         "name": "GUEST_OPERATIONS",
         "class_name": "GuestOperationsStore"
+      },
+      {
+        "name": "PAN123_SHARES",
+        "class_name": "Pan123ShareStore"
       }
     ]
   },
@@ -19,6 +23,10 @@
     {
       "tag": "guest-operations-v1",
       "new_sqlite_classes": ["GuestOperationsStore"]
+    },
+    {
+      "tag": "pan123-shares-v1",
+      "new_sqlite_classes": ["Pan123ShareStore"]
     }
   ],
   "r2_buckets": [

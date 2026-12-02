@@ -74,12 +74,12 @@ export function validateSession(signal: AbortSignal) {
   return request<SessionResponse>('/api/auth/session', { signal });
 }
 
-export function getGuestOperationsSettings(signal: AbortSignal) {
-  return request<GuestOperationsSettings>('/api/settings/guest-operations', { signal });
+export function getGuestOperationsSettings(provider: string, signal: AbortSignal) {
+  return request<GuestOperationsSettings>(`${providerPath(provider)}/settings/guest-operations`, { signal });
 }
 
-export function updateGuestOperationsSettings(settings: GuestOperationsSettings, signal: AbortSignal) {
-  return request<GuestOperationsSettings>('/api/settings/guest-operations', { ...jsonRequest(settings, 'PUT'), signal });
+export function updateGuestOperationsSettings(provider: string, settings: GuestOperationsSettings, signal: AbortSignal) {
+  return request<GuestOperationsSettings>(`${providerPath(provider)}/settings/guest-operations`, { ...jsonRequest(settings, 'PUT'), signal });
 }
 
 export function listProviders(signal: AbortSignal) {
@@ -102,6 +102,21 @@ export async function getPrivateContentUrl(provider: string, id: string, signal:
     if (url.origin === window.location.origin && url.pathname.startsWith('/private-content/')) return url;
   }
   throw new ApiRequestError('文件访问链接无效。');
+}
+
+export async function createPan123ShareLink(id: string, signal: AbortSignal) {
+  const response = await request<{ url?: unknown } | null>(
+    '/api/123pan/files/share-link', { ...jsonRequest({ id }), signal },
+  );
+  const path = response?.url;
+  const prefix = '/share/123pan/';
+  if (typeof path === 'string' && path.startsWith(prefix) && !path.includes('?') && !path.includes('#')) {
+    const url = new URL(path, window.location.origin);
+    if (url.origin === window.location.origin && url.pathname.startsWith(prefix) && url.pathname.length > prefix.length) {
+      return { url };
+    }
+  }
+  throw new ApiRequestError('分享直链无效，请重试。');
 }
 
 export function uploadFile(provider: string, file: File, folder?: string) {

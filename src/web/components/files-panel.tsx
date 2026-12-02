@@ -1,9 +1,9 @@
 import { FolderAddOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons';
-import { Alert, Button, message } from 'antd';
+import { Alert, Button, Input, Modal, message } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import type { StorageFolder, StorageProviderInfo, StoredFile } from '../../shared/storage';
-import { ApiRequestError, createFolder, deleteEntry, getPrivateContentUrl, moveFile, renameFile, uploadFile } from '../api';
+import { ApiRequestError, createFolder, createPan123ShareLink, deleteEntry, getPrivateContentUrl, moveFile, renameFile, uploadFile } from '../api';
 import { getSessionSignal } from '../auth-session';
 import { useFolderPage } from '../hooks/use-folder-page';
 import { errorMessage } from '../utils/error-message';
@@ -59,7 +59,9 @@ export function FilesPanel({ provider, writeLocked, onBusyChange }: {
   const [dialog, setDialog] = useState<Dialog>();
   const [preview, setPreview] = useState<{ file: StoredFile; url?: string }>();
   const downloadRequest = useRef<AbortController>(null);
+  const shareRequest = useRef<AbortController>(null);
   const [downloading, setDownloading] = useState(false);
+  const [shareLink, setShareLink] = useState<string>();
   const publicBaseUrl = provider.publicBaseUrl;
   const rootName = provider.rootName ?? '根目录';
   const hasContent = Boolean(publicBaseUrl || provider.privateContent);
@@ -68,7 +70,10 @@ export function FilesPanel({ provider, writeLocked, onBusyChange }: {
   const loading = status === 'loading';
   const listingMore = status === 'more';
 
-  useEffect(() => () => downloadRequest.current?.abort(), []);
+  useEffect(() => () => {
+    downloadRequest.current?.abort();
+    shareRequest.current?.abort();
+  }, []);
 
   function navigate(next: StorageFolder[]) {
     if (busyRef.current) return;
@@ -185,6 +190,29 @@ export function FilesPanel({ provider, writeLocked, onBusyChange }: {
       void messageApi.success('已复制直链');
     } catch {
       void messageApi.error('复制链接失败，请重试。');
+    }
+  }
+
+  async function copyShareLink(file: StoredFile) {
+    if (shareRequest.current) return;
+    const request = new AbortController();
+    const signal = AbortSignal.any([request.signal, getSessionSignal()]);
+    shareRequest.current = request;
+    const dismiss = messageApi.loading('正在生成分享直链…', 0);
+    try {
+      const { url } = await createPan123ShareLink(file.id, signal);
+      if (signal.aborted) return;
+      try {
+        await navigator.clipboard.writeText(url.href);
+        if (!signal.aborted) void messageApi.success('已复制分享直链，链接不会自动过期。');
+      } catch {
+        if (!signal.aborted) setShareLink(url.href);
+      }
+    } catch (error) {
+      if (!signal.aborted) void messageApi.error(errorMessage(error));
+    } finally {
+      dismiss();
+      shareRequest.current = null;
     }
   }
 
@@ -354,6 +382,7 @@ export function FilesPanel({ provider, writeLocked, onBusyChange }: {
             onPreview={hasContent ? openPreview : undefined}
             onDownload={hasContent ? (file) => void downloadFile(file) : undefined}
             onCopyPublicLink={publicBaseUrl ? (file) => void copyPublicLink(file) : undefined}
+            onCopyShareLink={provider.id === '123pan' ? (file) => void copyShareLink(file) : undefined}
             onRename={(file) => setDialog({ type: 'rename', file })}
             onChooseDestination={(file) => setDialog({ type: 'move', file })}
             onDelete={(entry, kind) => setDialog({ type: 'delete', entry, kind })}
@@ -404,6 +433,13 @@ export function FilesPanel({ provider, writeLocked, onBusyChange }: {
           downloading={downloading}
           onClose={() => setPreview(undefined)}
         />
+      )}
+      {shareLink && (
+        <Modal title="分享直链" open onCancel={() => setShareLink(undefined)} footer={null}>
+          <p>链接不会自动过期，可选中下方地址手动复制。</p>
+          <Input.TextArea aria-label="分享直链" value={shareLink} readOnly rows={3}
+            onFocus={(event) => event.currentTarget.select()} />
+        </Modal>
       )}
     </>
   );

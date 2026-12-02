@@ -14,7 +14,7 @@ import type { StorageProviderInfo } from '../../shared/storage';
 import { listProviders } from '../api';
 import { clearSession } from '../auth-session';
 import { FilesPanel } from '../components/files-panel';
-import { storagePath } from '../routes/storage-paths';
+import { storageGuidePath, storagePath, storageRoutes } from '../routes/storage-paths';
 import { errorMessage } from '../utils/error-message';
 
 function StorageIcon({ id }: { id: string }) {
@@ -102,7 +102,7 @@ export function StoragePage({ providerId }: { providerId?: string }) {
         <main className="content">
           <div className="page-heading">
             <h1>文件管理</h1>
-            <Button icon={<ApiOutlined />} onClick={() => navigate('/api-access-guide', { state: { storageProvider: providerId } })}>
+            <Button icon={<ApiOutlined />} onClick={() => navigate(storageGuidePath(providerId) ?? storageRoutes[0].guidePath)}>
               API 接入说明
             </Button>
           </div>

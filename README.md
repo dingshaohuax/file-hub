@@ -54,7 +54,7 @@ pnpm run deploy --secrets-file /path/to/file-hub-secrets.json
 
 Cloudflare R2 的文件管理页位于 `/r2`，123 网盘位于 `/123pan`。访问 `/` 会跳转到首个可用的存储空间。未登录时会前往 `/login`，登录后返回原页面。浏览器保存 24 小时有效的令牌，并通过 `Authorization: Bearer <token>` 访问管理 API。退出登录会清除当前浏览器保存的会话并返回登录页。[Cloudflare 部署文档](https://developers.cloudflare.com/workers/vite-plugin/tutorial/) · [Secrets 配置](https://developers.cloudflare.com/workers/configuration/secrets/)
 
-登录后可在文件管理页打开「API 接入说明」，也可以直接访问 `/api-access-guide` 查看上传流程和 curl 示例。
+登录后可在文件管理页打开对应的「API 接入说明」。R2 使用 `/r2/api-access-guide`，123 网盘使用 `/123pan/api-access-guide`。
 
 ## R2 公开直链
 
@@ -78,6 +78,8 @@ PAN123_WEBDAV_PASSWORD="生成的应用密码"
 
 123 网盘支持浏览目录、上传、预览、下载、新建文件夹、移动和重命名文件，以及删除文件和空文件夹。目录内容一次性加载，单个文件上传上限为 50 MiB。预览和下载通过 File Hub 使用 15 分钟内有效的同源链接，并受当前登录会话到期时间限制。
 
+在 `/123pan` 的文件菜单选择「复制分享直链」。分享地址保留 `file-hub` 下的相对路径和文件名，例如 `/share/123pan/reports/report.pdf`。Worker 把主动分享的文件记录保存在 Durable Object 中，链接没有自动到期时间。收件人打开地址后，Worker 核对分享记录和文件状态，再通过 HTTP 302 跳转到 123 网盘当前的下载地址。文件移动、重命名或内容变更后，需要重新分享。
+
 ## 文件与存储接口
 
 点击文件夹进入下一层，点击面包屑返回上层。选择文件会上传到当前目录，从电脑拖到文件夹也可以直接上传进去。把列表中的文件拖到文件夹可以移动文件，触屏或键盘操作时可从菜单选择「移动到」。
@@ -90,8 +92,8 @@ PAN123_WEBDAV_PASSWORD="生成的应用密码"
 | --- | --- | --- |
 | `POST` | `/api/login` | 提交 `password` 换取 `token` 和过期时间 `expiresAt` |
 | `GET` | `/api/auth/session` | 校验当前令牌并返回过期时间 |
-| `GET` | `/api/settings/guest-operations` | 查询免登录操作开关，需要管理令牌 |
-| `PUT` | `/api/settings/guest-operations` | 保存免登录操作开关，JSON 请求体包含 `enabled`，需要管理令牌 |
+| `GET` | `/api/:provider/settings/guest-operations` | 查询指定存储空间的免登录操作开关，需要管理令牌 |
+| `PUT` | `/api/:provider/settings/guest-operations` | 保存指定存储空间的免登录操作开关，JSON 请求体包含 `enabled`，需要管理令牌 |
 | `GET` | `/api/providers` | 查询存储来源、接入状态及已配置的公开直链域名 |
 | `GET` | `/api/:provider/files` | 列出目录内容，可传入 `folder` 和 `cursor`，省略 `folder` 时从根目录开始 |
 | `POST` | `/api/:provider/files` | 上传文件，查询参数为 `name` 和可选 `folder`，请求体为文件原始字节 |
@@ -99,6 +101,8 @@ PAN123_WEBDAV_PASSWORD="生成的应用密码"
 | `POST` | `/api/:provider/files/move` | 移动文件，JSON 请求体包含文件 `id` 和可选的目标 `folder` |
 | `POST` | `/api/:provider/files/rename` | 在当前目录重命名文件，JSON 请求体包含文件 `id` 和新名称 `name` |
 | `GET` | `/api/:provider/files/content` | 按 `id` 读取文件，可用 `download=1` 下载，支持单段 `Range` 请求 |
+| `POST` | `/api/123pan/files/share-link` | 管理员提交文件 `id`，保存分享记录并获取相对分享地址 `url` |
+| `GET` | `/share/123pan/<文件路径>` | 匿名访问已分享的单个文件，返回 302 |
 | `DELETE` | `/api/:provider/files` | 按 `id` 删除文件 |
 | `DELETE` | `/api/:provider/folders` | 按 `id` 删除空文件夹 |
 
@@ -106,6 +110,13 @@ PAN123_WEBDAV_PASSWORD="生成的应用密码"
 
 ## 免登录操作
 
-管理员可在「API 接入说明」的「免登录操作」小节开启或关闭此功能。开关默认关闭，设置由 Cloudflare Durable Object 持久保存。
+管理员可在各自的「API 接入说明」中开启或关闭免登录操作。R2 和 123 网盘的开关分别持久保存，初始值均为关闭。原有的 `/api/settings/guest-operations` 仍对应 R2。
 
-开启后，任意调用方都可带 `Allow-Guest: true` 请求 `POST /api/r2/files?name=example.pdf` 上传文件，或请求 `DELETE /api/r2/files?id=example.pdf` 删除文件。网页可跨域直接请求 File Hub，File Hub 将文件写入 R2。上传保持原有单文件上限和同名保护，上传和删除适用于 R2 中的任意目录。设置和其余管理接口需要管理令牌。
+开启某个存储空间的开关后，调用方可以携带 `Allow-Guest: true` 跨域调用该空间的文件上传和删除接口。
+
+| 存储空间 | 上传文件 | 删除文件 |
+| --- | --- | --- |
+| Cloudflare R2 | `POST /api/r2/files?name=example.pdf` | `DELETE /api/r2/files?id=example.pdf` |
+| 123 网盘 | `POST /api/123pan/files?name=example.pdf` | `DELETE /api/123pan/files?id=example.pdf` |
+
+123 网盘的免登录写入限于 `file-hub` 及其子目录。启用后，任何拿到接口地址的人都可以上传，或凭文件 ID 删除文件。删除 123 网盘的文件会同时取消原分享。列目录、管理文件夹、创建分享和更改设置仍需要管理令牌。

@@ -4,11 +4,14 @@ import type { CreateFolderResponse, FilePage, StorageProvidersResponse, UploadRe
 import { signContentLink, verifyContentLink } from '../auth';
 import type { WorkerEnv } from '../env';
 import { RequestError } from '../errors/request-error';
+import { getPan123ShareStore } from '../pan123-share-store';
+import { createPan123Storage } from '../pan123-webdav';
 import { getStorageProviders } from '../storage';
 import { fileContentResponse } from '../utils/file-content';
 import { readBoundedBody, readMutationBody, requireSameOrigin } from '../utils/request';
 
 const r2PublicBaseUrl = readR2PublicBaseUrl(config.r2PublicBaseUrl);
+const sharePathPrefix = '/share/123pan/';
 
 export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
   app.get('/api/providers', (c) => {
@@ -99,10 +102,39 @@ export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
     return response;
   });
 
+  app.post('/api/123pan/files/share-link', async (c) => {
+    requireSameOrigin(c.req.raw);
+    const { id } = await readMutationBody(c.req.raw);
+    const fileId = readEntryId(id);
+    const adapter = requirePan123ShareStorage(c.env);
+    const shares = getPan123ShareStore(c.env);
+    await shares.publish(fileId, await adapter.getShareRevision(fileId));
+    return c.json({ url: sharePath(fileId) }, 201);
+  });
+
+  app.get(`${sharePathPrefix}*`, async (c) => {
+    const id = readSharePath(new URL(c.req.url).pathname);
+    const adapter = requirePan123ShareStorage(c.env);
+    const shares = getPan123ShareStore(c.env);
+    const revision = await shares.getRevision(id);
+    if (!revision) throw missingShare();
+    const target = await adapter.openShareLink(id, revision);
+    if (await shares.getRevision(id) !== revision) throw missingShare();
+    c.header('Cache-Control', 'private, no-store');
+    c.header('Referrer-Policy', 'no-referrer');
+    c.header('X-Robots-Tag', 'noindex, nofollow');
+    return c.redirect(target, 302);
+  });
+
   app.delete('/api/:provider/files', async (c) => {
     if (!c.var.guestOperation) requireSameOrigin(c.req.raw);
-    const adapter = requireStorage(c.env, c.req.param('provider'));
-    await adapter.deleteFile(readEntryId(c.req.query('id')));
+    const provider = c.req.param('provider');
+    const adapter = requireStorage(c.env, provider);
+    const id = readEntryId(c.req.query('id'));
+    const shares = provider === '123pan' && c.env.PAN123_SHARES ? getPan123ShareStore(c.env) : undefined;
+    const revision = await shares?.getRevision(id);
+    await adapter.deleteFile(id);
+    if (revision) await shares?.revoke(id, revision);
     return c.body(null, 204);
   });
 
@@ -112,6 +144,32 @@ export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
     await adapter.deleteFolder(readEntryId(c.req.query('id')));
     return c.body(null, 204);
   });
+}
+
+function requirePan123ShareStorage(env: WorkerEnv['Bindings']) {
+  const adapter = createPan123Storage(env);
+  if (!adapter) throw new RequestError(503, 'provider_unavailable', '123 网盘尚未接入。');
+  return adapter;
+}
+
+function sharePath(id: string) {
+  return sharePathPrefix + id.split('/').map(encodeURIComponent).join('/');
+}
+
+function missingShare() {
+  return new RequestError(404, 'share_not_found', '分享文件不存在或尚未分享。');
+}
+
+function readSharePath(pathname: string) {
+  if (pathname.startsWith(sharePathPrefix)) {
+    try {
+      const id = pathname.slice(sharePathPrefix.length).split('/').map(decodeURIComponent).join('/');
+      if (id && id.length <= 4096 && sharePath(id) === pathname) return id;
+    } catch {
+      // Invalid URL encoding is reported below.
+    }
+  }
+  throw missingShare();
 }
 
 function requireStorage(env: WorkerEnv['Bindings'], id: string, requirePrivateContent = false) {
