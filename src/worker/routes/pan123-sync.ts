@@ -15,9 +15,7 @@ export function registerPan123SyncRoutes(app: Hono<WorkerEnv>) {
     if (typeof enabled !== 'boolean') {
       throw new RequestError(400, 'invalid_sync_settings', '夜间同步开关需要是布尔值。');
     }
-    const store = getPan123ShareStore(c.env);
-    await store.setScheduledSync(enabled);
-    return c.json(await store.getSyncSettings());
+    return c.json(await getPan123ShareStore(c.env).setScheduledSync(enabled));
   });
 
   app.post(path, async (c) => {
