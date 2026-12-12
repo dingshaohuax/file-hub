@@ -1,110 +1,177 @@
-.content.api-guide-page {
-  max-width: 960px;
-}
-
-.api-guide-page .page-heading {
-  flex-wrap: wrap;
-}
-
-.api-guide-page h1:focus {
-  outline: none;
-}
-
-.api-guide-page .api-guide-back {
-  display: inline-flex;
+.guide-back, .guide-address, .guide-address button, .api-guide-page h1,
+.api-guide-page h1 > span, .guide-code-bar, .guide-details summary {
+  display: flex;
   align-items: center;
-  gap: 7px;
-  min-height: 36px;
-  padding: 5px 9px;
-  border-radius: 8px;
-  color: #4f41b2;
-  font-size: 14px;
-  font-weight: 600;
+  gap: 9px;
+}
+
+.guide-back {
+  margin-left: auto;
+  padding-block: 10px;
   text-decoration: none;
+  color: #465875;
+  font-size: 14px;
+}
+.guide-back:hover { color: var(--accent); }
+.api-guide-page { font-size: 14px; color: var(--muted); }
+.api-guide-page h1 { color: #17233b; gap: 14px; }
+.api-guide-page h1:focus { outline: none; }
+.api-guide-page h1 > span {
+  gap: 6px;
+  border-radius: 7px;
+  background: #e6efff;
+  color: #245cce;
+  padding: 6px 10px;
+  font-size: 14px;
+  font-weight: 550;
+  letter-spacing: normal;
 }
 
-.api-guide-page .api-guide-back:hover {
-  background: #f0eefe;
-}
-
-.api-guide-page .api-guide-back:focus-visible {
-  outline: 2px solid #675be0;
-  outline-offset: 2px;
-}
-
-.api-guide-page .api-guide-content {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 22px;
-  padding: clamp(16px, 4vw, 32px);
-  border: 1px solid #e4e7f0;
-  border-radius: 14px;
+.api-guide-page code { font-family: 'SFMono-Regular', Menlo, Consolas, monospace; }
+.guide-address { min-width: 0; font-size: 13px; white-space: nowrap; }
+.guide-address button {
+  padding: 8px 12px;
+  gap: 12px;
+  min-width: 0;
+  cursor: pointer;
+  color: #344669;
+  border: 1px solid #dde5f1;
+  border-radius: 8px;
   background: #fff;
-  color: #50576f;
+}
+.guide-address button:hover { border-color: #a5bff6; }
+.guide-address code { white-space: normal; overflow-wrap: anywhere; }
+.guide-address .anticon { color: var(--accent); font-size: 15px; }
+.guide-scope { margin: -9px 0 21px; font-size: 13px; }
+
+.guide-tabs {
+  border-radius: 16px;
+  border: 1px solid #dfe6f1;
+  background: #fff;
+  box-shadow: 0 3px 10px #183d7805;
+  --gutter: clamp(20px, 2.5vw, 32px);
+}
+.guide-tabs.ant-tabs > .ant-tabs-nav { padding-inline: var(--gutter); margin: 0; }
+.guide-tabs .ant-tabs-nav .ant-tabs-tab { padding-block: 20px; font-size: 15px; color: #53627a; }
+.guide-tabs .ant-tabs-tab-icon { font-size: 17px; }
+.guide-tabs .ant-tabs-tab-active { font-weight: 600; }
+.guide-body {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: var(--gutter);
+  padding: var(--gutter);
+  align-items: start;
+}
+
+.guide-instructions { display: flex; flex-direction: column; align-self: stretch; overflow-wrap: anywhere; }
+.guide-steps { list-style: none; padding: 0; margin: 3px 0 24px; counter-reset: step; }
+.guide-steps li { position: relative; padding-left: 42px; counter-increment: step; }
+.guide-steps li:not(:last-child) { padding-bottom: 26px; }
+.guide-steps li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0;
+  display: grid;
+  place-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: #eaf1ff;
+  color: var(--accent);
+  font-weight: 650;
+}
+.guide-steps li:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  inset: 34px auto 6px 14px;
+  border-left: 1px dashed #c7d8f9;
+}
+.guide-steps h2 { margin: 0; font-size: 16px; line-height: 28px; color: #1c2a43; }
+.guide-steps p { margin: 5px 0 0; color: #5b6a82; line-height: 1.7; }
+.guide-steps p code, .guide-details code { color: #35558c; font-size: 13px; }
+.guide-endpoint { display: flex; align-items: baseline; gap: 9px; margin-top: 8px; font-size: 13px; color: #334360; }
+.guide-endpoint b { font-size: 12px; color: #09744f; background: #e1f7ed; padding: 3px 7px; border-radius: 5px; }
+.guide-endpoint .delete-method { color: #ba3434; background: #ffeded; }
+.guide-note {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  margin: auto 0 0;
+  padding: 12px 14px;
+  border-radius: 9px;
+  color: #805425;
+  background: #fff8eb;
+  font-size: 13px;
   line-height: 1.65;
 }
+.guide-note .anticon { color: #c57c17; font-size: 15px; }
 
-.api-guide-page h2 {
+.guide-code {
+  position: relative;
+  min-width: 0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #172239;
+  color: #e0e8fb;
+}
+.guide-code-bar {
+  min-height: 52px;
+  padding: 8px 114px 8px 22px;
+  cursor: pointer;
+  background: #202e48;
+  color: #a9b9d4;
+  font-size: 13px;
+}
+.guide-code-bar > .anticon:first-child { color: #91bcff; font-size: 17px; }
+.guide-code-bar strong { color: #fff; font-size: 15px; }
+.guide-code .ant-btn { position: absolute; top: 10px; right: 12px; color: #e3ebff; font-size: 13px; padding-inline: 10px; }
+.guide-code .ant-btn:not(:disabled):hover { background: #354560; color: white; }
+.guide-code pre {
   margin: 0;
-  color: #272a40;
-  font-size: 17px;
-}
-
-.api-guide-page p {
-  margin: 0;
-}
-
-.api-guide-page section p {
-  margin-top: 6px;
-}
-
-.api-guide-page .api-guide-address {
-  display: grid;
-  gap: 3px;
-  margin: 0;
-  padding: 9px 12px;
-  border: 1px solid #e4e7f0;
-  border-radius: 8px;
-  background: #f8f9fc;
-}
-
-.api-guide-page dt {
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.api-guide-page dd {
-  margin: 0;
-}
-
-.api-guide-page code {
-  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  padding: 20px 22px;
+  overflow: auto;
+  font-size: 13px;
+  line-height: 1.85;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.guide-code :focus-visible { outline: 2px solid #91bcff; outline-offset: -3px; }
+.guide-code pre b { color: #9cc4ff; }
+.guide-code pre span { color: #91e4c3; }
 
-.api-guide-page :is(p, dd) code {
-  color: #4f41b2;
+.guide-details { border-top: 1px solid var(--line); color: #384864; }
+.guide-details summary { cursor: pointer; min-height: 58px; font-weight: 550; padding-inline: var(--gutter); }
+.api-guide-page summary::-webkit-details-marker { display: none; }
+.guide-details summary:hover { color: var(--accent); }
+.api-guide-page summary .anticon-right { font-size: 12px; }
+.api-guide-page details[open] .anticon-right { transform: rotate(90deg); }
+.guide-details dl { display: grid; grid-template-columns: auto 1fr; margin: 0 var(--gutter) 20px; line-height: 1.65; }
+.guide-details dt, .guide-details dd { padding-block: 10px; border-top: 1px solid #edf0f6; }
+.guide-details dt { font-weight: 600; padding-right: 26px; }
+.guide-details dd { margin: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 990px) {
+  .guide-body { grid-template-columns: minmax(0, 1fr); }
+  .guide-steps li:not(:last-child) { padding-bottom: 16px; }
+  .guide-steps { margin-bottom: 16px; }
 }
 
-.api-guide-page .api-guide-section-heading {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.api-guide-page pre {
-  margin: 9px 0 0;
-  padding: 12px;
-  border: 1px solid #e4e7f0;
-  border-radius: 8px;
-  background: #f8f9fc;
-  color: #303449;
-  font-size: 13px;
-  white-space: pre-wrap;
-}
-
-.api-guide-page pre + button {
-  margin-top: 8px;
+@media (max-width: 620px) {
+  .api-guide-page h1 { gap: 10px; }
+  .api-guide-page h1 > span { font-size: 12px; padding: 5px 8px; }
+  .guide-address { width: 100%; }
+  .guide-scope { margin-top: -4px; font-size: 12px; }
+  .guide-tabs { --gutter: 16px; }
+  .guide-tabs.ant-tabs > .ant-tabs-nav { padding-inline: 12px; }
+  .guide-tabs .ant-tabs-nav-list { width: 100%; justify-content: space-around; }
+  .guide-tabs .ant-tabs-nav .ant-tabs-tab { padding-block: 16px; margin: 0; font-size: 13px; }
+  .guide-tabs .ant-tabs-tab-icon { display: none; }
+  .guide-steps li { padding-left: 37px; }
+  .guide-steps h2 { font-size: 15px; }
+  .guide-steps p { font-size: 13px; }
+  .guide-code pre { font-size: 12px; padding: 14px; }
+  .guide-code-bar { padding-inline: 14px 100px; gap: 7px; font-size: 12px; }
+  .guide-code .ant-btn { right: 4px; }
+  .guide-details dt { padding-right: 12px; }
 }
