@@ -1,17 +1,16 @@
 import {
-  ApiOutlined,
-  AppstoreOutlined,
   CloudOutlined,
   DatabaseOutlined,
-  FolderOutlined,
+  InfoCircleOutlined,
   LogoutOutlined,
-  RightOutlined,
+  ReadOutlined,
 } from '@ant-design/icons';
-import { Alert, Button, Spin } from 'antd';
+import { Alert, Button, Spin, Tooltip } from 'antd';
 import { useEffect, useState } from 'react';
-import { Navigate, useLocation, useNavigate } from 'react-router';
+import { Link, Navigate, useLocation, useNavigate } from 'react-router';
 import type { StorageProviderInfo } from '../../shared/storage';
 import { listProviders } from '../api';
+import logo from '../assets/file-hub.svg';
 import { clearSession } from '../auth-session';
 import { FilesPanel } from '../components/files-panel';
 import { GuestOperationsSwitch } from '../components/guest-operations-switch';
@@ -19,11 +18,7 @@ import { Pan123SettingsButton } from '../components/pan123-settings';
 import { storageGuidePath, storagePath, storageRoutes } from '../routes/storage-paths';
 import { errorMessage } from '../utils/error-message';
 
-const guestOperationsDescription = '开启后，任何调用方都可免登录上传或删除当前存储空间的文件。';
-
-function StorageIcon({ id }: { id: string }) {
-  return id === 'r2' ? <DatabaseOutlined /> : <CloudOutlined />;
-}
+const guestOperationsDescription = '开启后，任何人都可以免登录上传或删除当前存储空间的文件。';
 
 export function StoragePage({ providerId }: { providerId?: string }) {
   const navigate = useNavigate();
@@ -59,15 +54,14 @@ export function StoragePage({ providerId }: { providerId?: string }) {
   }
 
   return (
-    <div className="app-shell">
-      <aside className="sidebar">
-        <a className="brand" href="/">
-          <span className="brand-icon" aria-hidden="true"><FolderOutlined /></span>
-          <strong>File Hub</strong>
-        </a>
-        <nav className="storage-nav" aria-label="切换存储空间">
-          <h2>存储空间</h2>
-          <div className="storage-options">
+    <>
+      <header className="topbar">
+        <div className="topbar-inner">
+          <Link className="brand" to="/">
+            <img src={logo} alt="" width="36" height="36" />
+            File Hub
+          </Link>
+          <nav className="storage-nav" aria-label="切换存储空间">
             {providers?.map((provider) => {
               const destination = storagePath(provider.id);
               if (!destination) return null;
@@ -81,76 +75,68 @@ export function StoragePage({ providerId }: { providerId?: string }) {
                   disabled={!provider.available || (busyProvider !== undefined && !selected)}
                   onClick={() => { if (!selected) navigate(destination); }}
                 >
-                  <span className="storage-icon" aria-hidden="true"><StorageIcon id={provider.id} /></span>
-                  <span className="storage-name">{provider.name}</span>
-                  {provider.available
-                    ? <RightOutlined className="storage-chevron" aria-hidden="true" />
-                    : <span className="storage-unavailable">待接入</span>}
+                  {provider.id === 'r2' ? <DatabaseOutlined aria-hidden="true" /> : <CloudOutlined aria-hidden="true" />}
+                  {provider.name}
+                  {!provider.available && <span className="storage-unavailable">待接入</span>}
                 </button>
               );
             })}
+          </nav>
+          <div className="topbar-actions">
+            <Link to={storageGuidePath(providerId) ?? storageRoutes[0].guidePath}>
+              <ReadOutlined aria-hidden="true" />API 接入说明
+            </Link>
+            <button type="button" aria-label="退出登录" title="退出登录" onClick={() => clearSession()}>
+              <LogoutOutlined aria-hidden="true" /><span>退出登录</span>
+            </button>
           </div>
-        </nav>
-      </aside>
-
-      <div className="workspace">
-        <header className="topbar">
-          <span className="topbar-icon" aria-hidden="true"><AppstoreOutlined /></span>
-          <span>存储空间</span>
-          {selectedProvider && <>
-            <RightOutlined className="topbar-divider" aria-hidden="true" />
-            <strong>{selectedProvider.name}</strong>
-          </>}
-          <Button className="logout-button" type="text" icon={<LogoutOutlined />} onClick={() => clearSession()}>退出登录</Button>
-        </header>
-        <main className="content">
-          <div className="page-heading storage-page-heading">
-            <h1>文件管理</h1>
-            <div className="storage-page-actions">
-              {selectedProvider && selectedProvider.id !== '123pan' && (
-                <div className="guest-operations-control" title={guestOperationsDescription}>
-                  <span id="guest-operations-label">免登录操作</span>
-                  <span id="guest-operations-description" hidden>{guestOperationsDescription}</span>
-                  <GuestOperationsSwitch
-                    key={selectedProvider.id}
-                    providerId={selectedProvider.id}
-                    labelId="guest-operations-label"
-                    descriptionId="guest-operations-description"
-                  />
-                </div>
-              )}
-              {selectedProvider?.id === '123pan' && <Pan123SettingsButton />}
-              <Button icon={<ApiOutlined />} onClick={() => navigate(storageGuidePath(providerId) ?? storageRoutes[0].guidePath)}>
-                API 接入说明
-              </Button>
+        </div>
+      </header>
+      <main className="content">
+        <div className="page-heading">
+          <h1>文件管理</h1>
+          {selectedProvider && selectedProvider.id !== '123pan' && (
+            <div className="guest-operations-control">
+              <span id="guest-operations-label">免登录操作</span>
+              <span id="guest-operations-description" hidden>{guestOperationsDescription}</span>
+              <Tooltip title={guestOperationsDescription} trigger={['hover', 'focus', 'click']}>
+                <button type="button" className="guest-help" aria-label="了解免登录操作"><InfoCircleOutlined /></button>
+              </Tooltip>
+              <GuestOperationsSwitch
+                key={selectedProvider.id}
+                providerId={selectedProvider.id}
+                labelId="guest-operations-label"
+                descriptionId="guest-operations-description"
+              />
             </div>
-          </div>
-          {providerError ? (
-            <Alert
-              showIcon
-              type="error"
-              title={providerError}
-              action={<Button size="small" onClick={() => {
-                setProviderError('');
-                setRetry((value) => value + 1);
-              }}>重试</Button>}
-            />
-          ) : selectedProvider ? (
-            <FilesPanel
-              key={selectedProvider.id}
-              provider={selectedProvider}
-              writeLocked={busyProvider !== undefined}
-              onBusyChange={(busy) => setBusyProvider((current) => (
-                busy ? selectedProvider.id : current === selectedProvider.id ? undefined : current
-              ))}
-            />
-          ) : providers ? (
-            <Alert showIcon type="info" title={providerId ? '该存储空间暂不可用，请从左侧选择。' : '暂无可用的存储空间'} />
-          ) : (
-            <div className="initial-loader" role="status"><Spin /> <span>正在加载存储空间…</span></div>
           )}
-        </main>
-      </div>
-    </div>
+          {selectedProvider?.id === '123pan' && <Pan123SettingsButton />}
+        </div>
+        {providerError ? (
+          <Alert
+            showIcon
+            type="error"
+            title={providerError}
+            action={<Button size="small" onClick={() => {
+              setProviderError('');
+              setRetry((value) => value + 1);
+            }}>重试</Button>}
+          />
+        ) : selectedProvider ? (
+          <FilesPanel
+            key={selectedProvider.id}
+            provider={selectedProvider}
+            writeLocked={busyProvider !== undefined}
+            onBusyChange={(busy) => setBusyProvider((current) => (
+              busy ? selectedProvider.id : current === selectedProvider.id ? undefined : current
+            ))}
+          />
+        ) : providers ? (
+          <Alert showIcon type="info" title={providerId ? '该存储空间暂不可用，请从左侧选择。' : '暂无可用的存储空间'} />
+        ) : (
+          <div className="initial-loader" role="status"><Spin /> <span>正在加载存储空间…</span></div>
+        )}
+      </main>
+    </>
   );
 }

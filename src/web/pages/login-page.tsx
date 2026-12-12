@@ -3,6 +3,7 @@ import { Alert, Button, Form, Input } from 'antd';
 import { useEffect, useRef, useState } from 'react';
 import type { LoginResponse } from '../../shared/auth';
 import { ApiRequestError, login } from '../api';
+import uploadArt from '../assets/upload.svg';
 import './login-page.css';
 
 export function LoginPage({ onLogin }: { onLogin: (session: LoginResponse) => void }) {
@@ -35,20 +36,22 @@ export function LoginPage({ onLogin }: { onLogin: (session: LoginResponse) => vo
     <main className="login-page" aria-labelledby="login-heading">
       <section className="login-card">
         <header className="login-header">
-          <span className="login-icon" aria-hidden="true"><LockOutlined /></span>
+          <img src={uploadArt} width="128" alt="" />
           <h1 id="login-heading">登录 File Hub</h1>
         </header>
         <Form<{ password: string }>
           name="file-hub-login"
           layout="vertical"
           size="large"
+          requiredMark={false}
           className="login-form"
           aria-busy={submitting}
           onFinish={submit}
           onValuesChange={() => setError('')}
         >
           <Form.Item label="管理口令" name="password" rules={[{ required: true, message: '请输入管理口令。' }]}>
-            <Input.Password autoFocus autoComplete="current-password" maxLength={1024} disabled={submitting} />
+            <Input.Password autoFocus autoComplete="current-password" maxLength={1024} disabled={submitting}
+              prefix={<LockOutlined aria-hidden="true" />} placeholder="请输入管理口令" />
           </Form.Item>
           {error && <Alert className="login-error" showIcon type="error" title={error} />}
           <Button type="primary" htmlType="submit" block loading={submitting}>登录</Button>

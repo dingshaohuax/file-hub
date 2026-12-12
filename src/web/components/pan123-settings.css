@@ -23,7 +23,7 @@
   line-height: 1.5;
 }
 
-.pan123-settings-panel h3 .anticon { color: #5448ce; }
+.pan123-settings-panel h3 .anticon { color: var(--accent); }
 .pan123-settings-panel > .ant-alert { margin-bottom: 12px; }
 
 .pan123-settings-option,
@@ -54,7 +54,7 @@
 .pan123-settings-counts > div {
   padding: 10px 12px;
   border-radius: 8px;
-  background: #f6f5fc;
+  background: var(--soft-blue);
 }
 
 .pan123-settings-counts dt { color: #5e647b; font-size: 12px; }

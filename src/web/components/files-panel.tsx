@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { DragEvent } from 'react';
 import type { StorageFolder, StorageProviderInfo, StoredFile } from '../../shared/storage';
 import { ApiRequestError, createFolder, createPan123ShareLink, deleteEntry, getPrivateContentUrl, moveFile, renameFile, uploadFile } from '../api';
+import uploadArt from '../assets/upload.svg';
 import { getSessionSignal } from '../auth-session';
 import { useFolderPage } from '../hooks/use-folder-page';
 import { errorMessage } from '../utils/error-message';
@@ -292,11 +293,11 @@ export function FilesPanel({ provider, writeLocked, onBusyChange }: {
           dropToFolder(event.dataTransfer);
         }}
       >
-        <span className="upload-icon" aria-hidden="true"><UploadOutlined /></span>
+        <img className="upload-art" src={uploadArt} alt="" draggable={false} />
         <div className="upload-copy">
-          <h2>上传文件</h2>
+          <h2>{dragging ? '松开即可上传' : <><span className="drop-hint">拖放到这里</span>上传文件</>}</h2>
           <p>
-            {dragging ? '松开鼠标上传文件' : '拖放文件到这里，或选择本地文件。'}
+            支持批量上传
             {provider.maxUploadBytes !== undefined && (
               <span className="upload-limit">单个文件最大 {formatSize(provider.maxUploadBytes)}</span>
             )}
@@ -348,10 +349,10 @@ export function FilesPanel({ provider, writeLocked, onBusyChange }: {
           closable onClose={() => setActionResult(undefined)} />
       )}
 
-      <section className="files-panel" aria-labelledby="file-list-heading" aria-busy={loading || listingMore}>
+      <section className="files-panel" aria-label="文件列表" aria-busy={loading || listingMore}>
         <div className="files-panel-heading">
           <div className="files-panel-title">
-            <h2 id="file-list-heading">文件列表</h2>
+            <FolderBreadcrumb folders={path} rootName={rootName} disabled={busy} onNavigate={(depth) => navigate(path.slice(0, depth))} />
             {page && !loading && <span className="file-count">{page.cursor ? '已加载 ' : ''}{entryCount} 项</span>}
           </div>
           <div className="files-panel-actions">
@@ -360,16 +361,13 @@ export function FilesPanel({ provider, writeLocked, onBusyChange }: {
             </Button>
             <Button
               icon={<ReloadOutlined />}
+              aria-label="刷新"
+              title="刷新"
               onClick={() => void load()}
               loading={loading && Boolean(page)}
               disabled={busy || listingMore || (loading && !page)}
-            >
-              刷新
-            </Button>
+            />
           </div>
-        </div>
-        <div className="files-panel-path">
-          <FolderBreadcrumb folders={path} rootName={rootName} disabled={busy} onNavigate={(depth) => navigate(path.slice(0, depth))} />
         </div>
         {listError && <Alert className="list-error" type="error" showIcon title={listError} />}
         {(!listError || page) && (

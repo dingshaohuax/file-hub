@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 168 120" fill="none">
+  <defs>
+    <linearGradient id="back" x2=".6" y2="1">
+      <stop stop-color="#589bff"/>
+      <stop offset="1" stop-color="#1e49df"/>
+    </linearGradient>
+    <linearGradient id="cover" x1=".2" x2=".65" y2="1">
+      <stop stop-color="#96d7ff"/>
+      <stop offset=".35" stop-color="#62adff"/>
+      <stop offset="1" stop-color="#2c6af7"/>
+    </linearGradient>
+    <linearGradient id="page" x2=".1" y2="1">
+      <stop stop-color="white"/>
+      <stop offset="1" stop-color="#c6dfff"/>
+    </linearGradient>
+    <radialGradient id="shadow">
+      <stop stop-color="#3569cc" stop-opacity=".32"/>
+      <stop offset="1" stop-color="#3569cc" stop-opacity="0"/>
+    </radialGradient>
+    <path id="star" d="M0-8C1-2 2-1 8 0 2 1 1 2 0 8-1 2-2 1-8 0-2-1-1-2 0-8Z"/>
+  </defs>
+  <ellipse fill="url(#shadow)" cx="82" cy="102" rx="67" ry="11"/>
+  <use href="#star" x="20" y="42" fill="#85baff"/>
+  <use href="#star" x="142" y="28" fill="#518afa"/>
+  <use href="#star" transform="translate(149 80) scale(.65)" fill="#8fbeff"/>
+  <circle cx="45" cy="16" r="2.5" fill="#b7d7ff"/>
+  <circle cx="15" cy="79" r="3" fill="#b7d7ff"/>
+  <g transform="rotate(-6 84 60)">
+    <path d="M31 32a9 9 0 0 1 9-9h24c6 0 9 10 15 10h43a8 8 0 0 1 8 8v49a10 10 0 0 1-10 10H41a10 10 0 0 1-10-10Z" fill="url(#back)"/>
+    <g transform="rotate(-9 74 61)">
+      <rect x="48" y="20" width="57" height="63" rx="6" fill="url(#page)" stroke="#afcdff"/>
+      <path d="M57 31h27M57 38h18" stroke="#a9cbff" stroke-width="3" stroke-linecap="round"/>
+    </g>
+    <g transform="rotate(17 98 58)">
+      <rect x="69" y="15" width="52" height="58" rx="6" fill="url(#page)" stroke="#b5d1ff"/>
+      <rect x="75" y="21" width="40" height="32" rx="3.5" fill="#b3dbff"/>
+      <circle cx="105" cy="29" r="4" fill="white"/>
+      <path d="m75 43 10-12a3 3 0 0 1 5 0l9 11 5-5a3 3 0 0 1 4 0l7 8v8H75Z" fill="#699cfb"/>
+    </g>
+    <path d="M41 53a8 8 0 0 1 8-7h82a7 7 0 0 1 7 8l-8 38a10 10 0 0 1-10 8H41a8 8 0 0 1-8-10Z" fill="url(#cover)" stroke="#fff" stroke-opacity=".52"/>
+    <path d="M85 85V61m-11 11 11-11 11 11" stroke="#fff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>
