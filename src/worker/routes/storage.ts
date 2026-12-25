@@ -6,8 +6,8 @@ import { signContentLink, verifyContentLink } from '../auth';
 import type { WorkerEnv } from '../env';
 import { RequestError } from '../errors/request-error';
 import { pan123RedirectExpiresAt, privatePan123Redirect, sharedPan123Redirect, tryPan123Cache } from '../pan123-redirect';
-import { findPan123ShareStore, getPan123ShareStore } from '../pan123-share-store';
-import { createPan123Storage, Pan123WebDav } from '../pan123-webdav';
+import { findPan123ShareStore, getPan123ShareStore, type Pan123ShareStore } from '../pan123-share-store';
+import { createPan123Storage, type Pan123ListedResource, Pan123WebDav } from '../pan123-webdav';
 import { getStorageProviders, type StorageAdapter } from '../storage';
 import { fileContentResponse } from '../utils/file-content';
 import { readBoundedBody, readMutationBody, requireSameOrigin } from '../utils/request';
@@ -59,12 +59,21 @@ export function registerStorageRoutes(app: Hono<WorkerEnv>): void {
     const limitError = new RequestError(413, 'file_too_large', '文件超过该存储服务的单文件上传上限。');
     const body = await readBoundedBody(request, adapter.maxUploadBytes, limitError);
     const contentLength = c.req.header('Content-Length');
-    const file = await adapter.createFile(folder, name, body, c.req.header('Content-Type'),
-      contentLength === undefined ? undefined : Number(contentLength));
-    if (!file) {
+    const store = adapter instanceof Pan123WebDav ? findPan123ShareStore(c.env) : undefined;
+    let committedEpoch: number | undefined;
+    const uploaded = await adapter.createFile(folder, name, body, c.req.header('Content-Type'),
+      contentLength === undefined ? undefined : Number(contentLength), async (id) => {
+        if (store) committedEpoch = await tryPan123Cache(() => store.updateResources([], [{ id }]));
+      });
+    if (!uploaded) {
       throw new RequestError(409, 'file_exists', '已有同名文件，请重命名后再上传。');
     }
-    await updatePan123Resources(c.env, adapter, [], file.id);
+    const { resource, ...file } = uploaded;
+    if (store && adapter instanceof Pan123WebDav && resource && committedEpoch !== undefined) {
+      const expected = committedEpoch;
+      const epoch = await tryPan123Cache(() => store.applyFile(file.id, resource, expected));
+      if (epoch !== undefined) c.executionCtx.waitUntil(warmPan123Redirect(store, adapter, resource, epoch));
+    }
 
     return c.json<UploadResponse>({ file }, 201);
   });
@@ -199,31 +208,25 @@ async function updatePan123Resources(env: WorkerEnv['Bindings'], adapter: Storag
   if (!(adapter instanceof Pan123WebDav)) return;
   const store = findPan123ShareStore(env);
   if (!store) return;
-  await tryPan123Cache(() => store.updateResources(id ? [...remove, id] : remove, []));
-  if (!id) return;
+  const epoch = await tryPan123Cache(() => store.updateResources(remove, id ? [{ id }] : []));
+  if (!id || epoch === undefined) return;
 
-  // WebDAV has already committed the mutation. A failed cache refresh must not turn it into a failed write.
-  await tryPan123Cache(async () => {
-    const epoch = await store.getResourceEpoch();
-    const file = await adapter.getResourceVersion(id);
-    if (!file) return;
+  const file = await tryPan123Cache(() => adapter.getResourceVersion(id));
+  if (!file) return;
+  const saved = await tryPan123Cache(() => store.applyFile(id, file, epoch));
+  if (saved !== undefined) await warmPan123Redirect(store, adapter, file, saved);
+}
 
-    let url: string | undefined;
-    try {
-      url = await adapter.getListedRedirect(file);
-    } catch (error) {
-      if (error instanceof RequestError && ['file_not_found', 'share_file_changed'].includes(error.code)) return;
-    }
-    if (url) {
-      const now = Date.now();
-      const expiresAt = pan123RedirectExpiresAt(url, now);
-      if (expiresAt > now) {
-        await store.putRedirect(id, epoch, { url, expiresAt, revision: file.revision }, file);
-        return;
-      }
-    }
-    await store.applyFile(id, file, epoch);
-  });
+async function warmPan123Redirect(store: DurableObjectStub<Pan123ShareStore>, adapter: Pan123WebDav,
+  file: Pan123ListedResource, epoch: number) {
+  // WebDAV has already committed the mutation. A failed warmup must not turn it into a failed write.
+  const url = await adapter.getListedRedirect(file).catch(() => undefined);
+  if (!url) return;
+  const now = Date.now();
+  const expiresAt = pan123RedirectExpiresAt(url, now);
+  if (expiresAt > now) {
+    await tryPan123Cache(() => store.putRedirect(file.id, epoch, { url, expiresAt, revision: file.revision }));
+  }
 }
 
 function downloadRedirectResponse(target: string) {

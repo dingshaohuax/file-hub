@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
-import type { Pan123SyncMode, Pan123SyncSettings } from '../shared/pan123-sync';
+import type { Pan123SyncMode, Pan123SyncPoll, Pan123SyncSettings } from '../shared/pan123-sync';
 import type { WorkerEnv } from './env';
 import { RequestError } from './errors/request-error';
 import { pan123RedirectExpiresAt } from './pan123-redirect';
@@ -51,6 +51,11 @@ const linksPerAlarm = 4;
 
 function parentPath(id: string) {
   return id.slice(0, id.lastIndexOf('/') + 1);
+}
+
+function canUpdateResource(row: ResourceRow | undefined, expected: number, current: number) {
+  // A missing row may have been deleted since the fetch began.
+  return row ? row.updated_epoch <= expected && expected <= current : expected === current;
 }
 
 function cachedRedirect(row?: ResourceRow): Pan123CachedRedirect | undefined {
@@ -126,13 +131,16 @@ export class Pan123ShareStore extends DurableObject {
     if (!Number.isSafeInteger(redirect.expiresAt) || redirect.expiresAt <= Date.now() ||
         (file && (file.id !== id || (redirect.revision !== undefined && redirect.revision !== file.revision)))) return false;
     return this.ctx.storage.transactionSync(() => {
-      if (this.state().epoch !== expectedEpoch) return false;
+      const current = this.state().epoch;
       const previous = this.resource(id);
-      const epoch = file && this.setFile(file, previous, expectedEpoch + 1) ? this.bumpEpoch() : expectedEpoch;
-      if (!file && redirect.revision !== undefined && previous?.revision != null && previous.revision !== redirect.revision) {
-        return false;
-      }
+      if (!canUpdateResource(previous, expectedEpoch, current)) return false;
+      const epoch = file && this.setFile(file, previous, current + 1) ? this.bumpEpoch() : current;
       const savedRedirect = cachedRedirect(previous);
+      // Background warmups only fill missing links for an already confirmed revision.
+      if (!file && redirect.revision !== undefined) {
+        if (previous?.revision !== redirect.revision) return false;
+        if (savedRedirect?.revision === redirect.revision) return true;
+      }
       if (savedRedirect?.revision !== undefined && redirect.revision === undefined &&
           (!file || savedRedirect.revision === file.revision)) return true;
 
@@ -148,8 +156,8 @@ export class Pan123ShareStore extends DurableObject {
 
   async deleteRedirect(id: string, expectedEpoch: number): Promise<boolean> {
     return this.ctx.storage.transactionSync(() => {
-      if (this.state().epoch !== expectedEpoch) return false;
       const row = this.resource(id);
+      if (!canUpdateResource(row, expectedEpoch, this.state().epoch)) return false;
       if (row?.redirect_url != null) {
         const epoch = this.bumpEpoch();
         if (row.revision === null) this.removeResource(id);
@@ -160,19 +168,16 @@ export class Pan123ShareStore extends DurableObject {
     });
   }
 
-  async applyFile(id: string, file: Pan123ResourceVersion | undefined, expectedEpoch: number): Promise<boolean> {
-    if (file && file.id !== id) return false;
+  async applyFile(id: string, file: Pan123ResourceVersion | undefined, expectedEpoch: number): Promise<number | undefined> {
+    if (file && file.id !== id) return;
     return this.ctx.storage.transactionSync(() => {
-      if (this.state().epoch !== expectedEpoch) return false;
+      const current = this.state().epoch;
       const previous = this.resource(id);
-      if (file) {
-        if (this.setFile(file, previous, expectedEpoch + 1)) this.bumpEpoch();
-      } else {
-        this.removeResource(id);
-        // An older fetch might still be filling a redirect for this path.
-        this.bumpEpoch();
-      }
-      return true;
+      if (!canUpdateResource(previous, expectedEpoch, current)) return;
+      if (file) return this.setFile(file, previous, current + 1) ? this.bumpEpoch() : current;
+      this.removeResource(id);
+      // An older fetch might still be filling a redirect for this path.
+      return this.bumpEpoch();
     });
   }
 
@@ -193,20 +198,29 @@ export class Pan123ShareStore extends DurableObject {
     });
   }
 
-  async updateResources(remove: string[], files: Pan123ResourceVersion[]): Promise<void> {
-    if (!remove.length && !files.length) return;
-    this.ctx.storage.transactionSync(() => {
+  async updateResources(remove: string[], files: Array<Pan123ResourceVersion | { id: string }>): Promise<number> {
+    if (!remove.length && !files.length) return this.state().epoch;
+    return this.ctx.storage.transactionSync(() => {
       const epoch = this.bumpEpoch();
       for (const id of remove) this.removeResource(id);
       for (const file of files) {
-        this.removeResource(file.id);
-        this.setFile(file, undefined, epoch);
+        // Keep the path's epoch while WebDAV confirms the newly written file.
+        const version = 'revision' in file ? file : undefined;
+        this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO pan123_resources
+          (id, parent, revision, size, updated_epoch) VALUES (?, ?, ?, ?, ?)`,
+        file.id, parentPath(file.id), version?.revision ?? null, version?.size ?? null, epoch);
       }
+      return epoch;
     });
   }
 
-  async getSyncSettings(): Promise<Pan123SyncSettings> {
+  async getSyncSettings(): Promise<Pan123SyncSettings>;
+  async getSyncSettings(poll: boolean): Promise<Pan123SyncPoll>;
+  async getSyncSettings(poll = false): Promise<Pan123SyncPoll> {
     const state = this.state();
+    if (poll && state.scan_start_epoch !== null) {
+      return { enabled: state.sync_enabled === 1, running: true, runningMode: state.scan_mode };
+    }
     const { file_count, cached_count } = this.ctx.storage.sql.exec<{ file_count: number; cached_count: number }>(`
       SELECT COUNT(revision) AS file_count, COUNT(CASE WHEN redirect_expires_at > ? THEN 1 END) AS cached_count
       FROM pan123_resources`, Date.now()).one();

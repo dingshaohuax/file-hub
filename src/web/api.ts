@@ -7,7 +7,7 @@ import type {
 } from '../shared/storage';
 import type { LoginResponse, SessionResponse } from '../shared/auth';
 import type { GuestOperationsSettings } from '../shared/guest-operations';
-import type { Pan123SyncMode, Pan123SyncSettings } from '../shared/pan123-sync';
+import type { Pan123SyncMode, Pan123SyncPoll, Pan123SyncSettings } from '../shared/pan123-sync';
 import { isPan123PagePath, pan123SharePath } from '../shared/paths';
 import { clearSession, getSession, getSessionSignal } from './auth-session';
 
@@ -88,6 +88,10 @@ const pan123SyncPath = '/api/123pan/settings/sync';
 
 export function getPan123SyncState(signal: AbortSignal) {
   return request<Pan123SyncSettings>(pan123SyncPath, { signal });
+}
+
+export function pollPan123Sync(signal: AbortSignal) {
+  return request<Pan123SyncPoll>(`${pan123SyncPath}?poll=1`, { signal });
 }
 
 export function updatePan123Sync(enabled: boolean, signal: AbortSignal) {

@@ -2,8 +2,8 @@ import { ReloadOutlined, SafetyOutlined, SettingOutlined, SyncOutlined } from '@
 import { Alert, Button, Modal, Space, Spin, Switch, Tag } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { pan123CacheMinutes } from '../../shared/pan123-sync';
-import type { Pan123SyncMode, Pan123SyncSettings } from '../../shared/pan123-sync';
-import { getPan123SyncState, runPan123Sync, updatePan123Sync } from '../api';
+import type { Pan123SyncMode, Pan123SyncPoll, Pan123SyncSettings } from '../../shared/pan123-sync';
+import { getPan123SyncState, pollPan123Sync, runPan123Sync, updatePan123Sync } from '../api';
 import { getSessionSignal } from '../auth-session';
 import { errorMessage } from '../utils/error-message';
 import { GuestOperationsSwitch } from './guest-operations-switch';
@@ -31,7 +31,7 @@ function Pan123SettingsDialog({ onClose }: { onClose: () => void }) {
   const [action, setAction] = useState<SyncAction | undefined>('refresh');
   const [error, setError] = useState('');
 
-  const requestState = useCallback(async (nextAction: SyncAction, load: (signal: AbortSignal) => Promise<Pan123SyncSettings>) => {
+  const requestState = useCallback(async (nextAction: SyncAction, load: (signal: AbortSignal) => Promise<Pan123SyncPoll>) => {
     if (activeRequest.current) return;
     const controller = new AbortController();
     activeRequest.current = controller;
@@ -40,7 +40,9 @@ function Pan123SettingsDialog({ onClose }: { onClose: () => void }) {
     setError('');
     try {
       const result = await load(signal);
-      if (!signal.aborted) setState(result);
+      if (!signal.aborted) {
+        setState((previous) => 'fileCount' in result ? result : previous && { ...previous, ...result });
+      }
     } catch (failure) {
       if (!signal.aborted) setError(errorMessage(failure));
     } finally {
@@ -65,7 +67,7 @@ function Pan123SettingsDialog({ onClose }: { onClose: () => void }) {
   const manualSyncDisabled = !state || running || action !== undefined;
   useEffect(() => {
     if (!running) return;
-    const timer = window.setInterval(() => void requestState('poll', getPan123SyncState), 2000);
+    const timer = window.setInterval(() => void requestState('poll', pollPan123Sync), 2000);
     return () => window.clearInterval(timer);
   }, [requestState, running]);
 
@@ -127,7 +129,7 @@ function Pan123SettingsDialog({ onClose }: { onClose: () => void }) {
               {lastSync?.message && <p className="pan123-settings-note">{lastSync.message}</p>}
             </>
           ) : action === 'refresh' && <div className="initial-loader" role="status"><Spin size="small" />正在读取设置…</div>}
-          {activeMode && <p className="pan123-settings-note" role="status">正在{syncModeLabel[activeMode]}文件并缓存直链…</p>}
+          {activeMode && <p className="pan123-settings-note" role="status">正在{syncModeLabel[activeMode]}文件并缓存直链，完成后自动更新统计。</p>}
           <div className="pan123-settings-actions">
             <Button icon={<ReloadOutlined />} loading={action === 'refresh'} disabled={action !== undefined && action !== 'refresh'}
               onClick={() => void requestState('refresh', getPan123SyncState)}>刷新状态</Button>

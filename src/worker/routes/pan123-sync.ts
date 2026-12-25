@@ -7,7 +7,7 @@ import { readMutationBody, requireSameOrigin } from '../utils/request';
 export function registerPan123SyncRoutes(app: Hono<WorkerEnv>) {
   const path = '/api/123pan/settings/sync';
 
-  app.get(path, async (c) => c.json(await getPan123ShareStore(c.env).getSyncSettings()));
+  app.get(path, async (c) => c.json(await getPan123ShareStore(c.env).getSyncSettings(c.req.query('poll') === '1')));
 
   app.put(path, async (c) => {
     requireSameOrigin(c.req.raw);

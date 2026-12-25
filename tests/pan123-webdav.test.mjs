@@ -235,6 +235,48 @@ test('uploads with a create-only condition and preserves an existing file on con
   assert.ok(uploads >= 1);
 });
 
+test('upload reuses confirmed metadata and returns before a slow redirect', { timeout: 5000 }, async (t) => {
+  const { env, store } = sqliteShareFixture(t);
+  const id = 'slow.txt';
+  const headers = { Authorization: `Bearer ${await signIn()}` };
+  const pending = [];
+  const ready = Promise.withResolvers();
+  const redirect = Promise.withResolvers();
+  const methods = [];
+  let uploaded = false;
+  mockDav(t, async ({ url, method, headers }) => {
+    methods.push(method);
+    if (url.href === endpoint.href) return propertyResponse(resource(url.pathname, { folder: true }));
+    if (method === 'PROPFIND') {
+      if (!uploaded) return new Response(null, { status: 404 });
+      await store.updateResources(['other.txt'], []);
+      return propertyResponse(resource(url.pathname, { etag: '"new"' }));
+    }
+    if (method === 'PUT') {
+      uploaded = true;
+      return new Response(null, { status: 201 });
+    }
+    assert.equal(method, 'GET');
+    ready.resolve(headers.get('If-Match'));
+    return redirect.promise;
+  });
+  const response = await app.request(`/api/123pan/files?name=${id}`, {
+    method: 'POST', headers, body: 'hello',
+  }, env, { waitUntil(task) { pending.push(task); } });
+  assert.equal(response.status, 201);
+  assert.deepEqual(await response.json(), { file: { id, name: id, size: 5, uploadedAt: new Date(modifiedAt).toISOString() } });
+  assert.equal(pending.length, 1);
+  assert.equal(await ready.promise, '"new"');
+  assert.deepEqual(methods, ['PROPFIND', 'PROPFIND', 'PUT', 'PROPFIND', 'GET']);
+  const saved = await store.getResource(id);
+  assert.equal(saved.file.id, id);
+  const fresh = { url: `${downloadUrl}&refreshed=1`, expiresAt: Date.now() + 60_000, revision: saved.file.revision };
+  await store.putRedirect(id, saved.epoch, fresh, saved.file);
+  redirect.resolve(new Response(null, { status: 302, headers: { Location: downloadUrl } }));
+  await Promise.all(pending);
+  assert.deepEqual((await store.getResource(id)).redirect, fresh);
+});
+
 test('moves without overwriting and reads a single range through a signed CDN URL', async (t) => {
   const source = `${endpoint.pathname}source.txt`;
   const folder = `${endpoint.pathname}target/`;
@@ -318,6 +360,35 @@ test('refuses recursive folder deletion and deletes files or empty folders', asy
   await storage.deleteFile('file.txt');
   await storage.deleteFolder('empty/');
   assert.deepEqual(deletePaths, [file, staged.slice(0, -1)]);
+});
+
+test('only treats an explicit missing DAV resource as already deleted', async (t) => {
+  const { env, store } = sqliteShareFixture(t);
+  const id = 'shared.txt';
+  const headers = { Authorization: `Bearer ${await signIn()}` };
+  const remove = () => app.request(`/api/123pan/files?id=${id}`, { method: 'DELETE', headers }, env);
+  const responses = [
+    propertyResponse(),
+    propertyResponse(resource(endpoint.pathname + id).replace('200 OK', '403 Forbidden')),
+    new Response(null, { status: 404 }),
+    new Response(null, { status: 410 }),
+  ];
+  const dav = mockDav(t, () => responses.shift());
+  const file = { id, size: 5, revision: 'published' };
+  await store.updateResources([], [file]);
+  await store.publish(id, file.revision);
+  for (let i = 0; i < 2; i++) {
+    const response = await remove();
+    assert.equal(response.status, 503);
+    assert.equal((await response.json()).error.code, 'pan123_upstream_error');
+    assert.deepEqual((await store.getResource(id)).file, file);
+    assert.equal(await store.getRevision(id), file.revision);
+  }
+  assert.equal((await remove()).status, 204);
+  assert.equal(await store.getRevision(id), undefined);
+  assert.equal((await store.getResource(id)).file, undefined);
+  assert.equal((await remove()).status, 204);
+  assert.deepEqual(dav.mock.calls.map(({ arguments: [, init] }) => init.method), Array(4).fill('PROPFIND'));
 });
 
 test('restores a folder if a concurrent upload arrived before the move', async (t) => {
@@ -567,6 +638,37 @@ test('reuses a verified redirect for a published file and refreshes it on demand
   ]);
 });
 
+test('refreshing one redirect survives unrelated writes but never restores a deleted or replaced file', async (t) => {
+  const { env, store } = sqliteShareFixture(t);
+  const id = 'a.txt';
+  const headers = { Authorization: `Bearer ${await signIn()}` };
+  const ticket = await app.request(`/api/123pan/files/content-link?id=${id}`, { headers }, env);
+  const { url } = await ticket.json();
+  const original = { url: downloadUrl, expiresAt: Date.now() + 60_000, revision: 'v1' };
+  const file = { id, revision: 'v1', size: 5 };
+  await store.putRedirect(id, await store.getResourceEpoch(), original, file);
+  const refreshed = `${downloadUrl}&version=2`;
+  const dav = mockDav(t, async ({ url, method }) => {
+    if (method === 'PROPFIND') return propertyResponse(resource(url.pathname, { etag: '"v2"' }));
+    await store.updateResources(['b.txt'], []);
+    return new Response(null, { status: 302, headers: { Location: refreshed } });
+  });
+  for (const path of [`${url}&refresh=1`, url]) {
+    const response = await app.request(path, {}, env);
+    assert.equal(response.headers.get('Location'), refreshed);
+  }
+  assert.equal(dav.mock.callCount(), 2);
+
+  const snapshot = await store.getResource(id);
+  await store.updateResources([id], []);
+  assert.equal(await store.putRedirect(id, snapshot.epoch, snapshot.redirect, snapshot.file), false);
+  assert.equal((await store.getResource(id)).file, undefined);
+  const replacement = { ...file, revision: 'v3' };
+  await store.updateResources([], [replacement]);
+  assert.equal(await store.putRedirect(id, snapshot.epoch, snapshot.redirect, snapshot.file), false);
+  assert.deepEqual((await store.getResource(id)).file, replacement);
+});
+
 test('protects sync settings, enqueues manual scans and schedules enabled accounts', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   const { env, storage, store } = sqliteShareFixture(t);
@@ -618,7 +720,15 @@ test('protects sync settings, enqueues manual scans and schedules enabled accoun
   await store.updateResources([], [stale]);
   const manual = await request({ method: 'POST', headers });
   assert.equal(manual.status, 202);
-  assert.deepEqual(await manual.json(), { enabled: false, running: true, runningMode: 'full', fileCount: 1, cachedCount: 0 });
+  const running = { enabled: false, running: true, runningMode: 'full' };
+  const settings = { ...running, fileCount: 1, cachedCount: 0 };
+  assert.deepEqual(await manual.json(), settings);
+  const poll = async () => (await app.request(`${path}?poll=1`, { headers }, env)).json();
+  const sql = t.mock.method(storage.sql, 'exec');
+  assert.deepEqual(await poll(), running);
+  for (const call of sql.mock.calls) assert.doesNotMatch(call.arguments[0], /\bpan123_resources\b/i);
+  sql.mock.restore();
+  assert.deepEqual(await (await request({ headers })).json(), settings);
   assert.ok(await storage.getAlarm());
   assert.deepEqual(paths, []);
   await storage.deleteAlarm();
@@ -628,6 +738,7 @@ test('protects sync settings, enqueues manual scans and schedules enabled accoun
   assert.equal(partial.running, false);
   assert.equal(partial.lastSync.status, 'failed');
   assert.equal(partial.lastSync.mode, 'full');
+  assert.deepEqual(await poll(), partial);
   assert.deepEqual((await store.getResource(stale.id)).file, stale);
   assert.deepEqual(warmed, []);
 
@@ -643,10 +754,12 @@ test('protects sync settings, enqueues manual scans and schedules enabled accoun
   assert.equal((await store.getResource(indexedId)).redirect.url, downloadUrl);
   const synced = await request({ headers });
   assert.equal(synced.status, 200);
-  assert.deepEqual(await synced.json(), {
+  const completed = await synced.json();
+  assert.deepEqual(completed, {
     enabled: false, running: false, fileCount: 1, cachedCount: 1,
     lastSync: { finishedAt: new Date().toISOString(), status: 'success', mode: 'full' },
   });
+  assert.deepEqual(await poll(), completed);
 
   const enabled = await request({ method: 'PUT', headers, body: JSON.stringify({ enabled: true }) });
   assert.equal(enabled.status, 200);
@@ -999,7 +1112,7 @@ test('enables guest upload and deletion independently for R2 and 123 cloud', asy
   const { env: baseEnv, store } = sqliteShareFixture(t);
   const file = 'guest.txt';
   const davPath = `${endpoint.pathname}${file}`;
-  const etag = '"guest-fixture-version"';
+  let etag = '"guest-fixture-version"';
   let uploaded = false;
   let locatorAvailable = true;
   let locatorRequests = 0;
@@ -1133,9 +1246,14 @@ test('enables guest upload and deletion independently for R2 and 123 cloud', asy
   assert.equal((await preflight('POST', 'allow-guest, authorization')).status, 403);
   assert.equal(fetchDav.mock.callCount(), 0);
 
-  const upload = () => request(`/api/123pan/files?name=${file}`, {
-    method: 'POST', headers: { ...guestHeaders, 'Content-Type': 'text/plain' }, body: 'hello',
-  });
+  const upload = async () => {
+    const pending = [];
+    const response = await app.request(`/api/123pan/files?name=${file}`, {
+      method: 'POST', headers: { ...guestHeaders, 'Content-Type': 'text/plain' }, body: 'hello',
+    }, env, { waitUntil(task) { pending.push(task); } });
+    await Promise.all(pending);
+    return response;
+  };
   const put = await upload();
   assert.equal(put.status, 201);
   assert.equal(put.headers.get('Access-Control-Allow-Origin'), '*');
@@ -1148,6 +1266,7 @@ test('enables guest upload and deletion independently for R2 and 123 cloud', asy
   assert.equal(uploadedResource.redirect.revision, uploadedResource.file.revision);
   assert.equal(locatorRequests, 1);
   const callsAfterUpload = fetchDav.mock.callCount();
+  assert.equal(callsAfterUpload, 5);
   const issued = await request(`/api/123pan/files/content-link?id=${file}`, { headers: session });
   assert.equal(issued.status, 200);
   const { url } = await issued.json();
@@ -1176,7 +1295,10 @@ test('enables guest upload and deletion independently for R2 and 123 cloud', asy
   assert.equal(fetchDav.mock.callCount(), callsAfterDelete);
 
   locatorAvailable = false;
+  etag = null;
   assert.equal((await upload()).status, 201);
+  // Without a strong ETag the background warmup checks the revision once more.
+  assert.equal(fetchDav.mock.callCount() - callsAfterDelete, 6);
   assert.equal(locatorRequests, 2);
   const withoutRedirect = await store.getResource(file);
   assert.equal(withoutRedirect.file.id, file);

@@ -186,7 +186,8 @@ export class Pan123WebDav implements StorageAdapter {
 
   async createFile(
     folder: string, name: string, body: UploadBody, contentType?: string, contentLength?: number,
-  ): Promise<StoredFile | null> {
+    onCommitted?: (id: string) => Promise<void>,
+  ) {
     const id = folder + name;
     const url = this.url(id, false);
     await this.requireFolder(folder);
@@ -214,7 +215,10 @@ export class Pan123WebDav implements StorageAdapter {
     } finally {
       upload.abort();
     }
-    return toFile(await this.requireFile(id));
+    await onCommitted?.(id);
+    const entry = await this.requireFile(id);
+    const file = toFile(entry);
+    return { ...file, resource: await resourceVersion(entry, file) };
   }
 
   async createFolder(folder: string, name: string): Promise<StorageFolder> {
@@ -475,6 +479,8 @@ export class Pan123WebDav implements StorageAdapter {
         members.set(item.id, item);
       }
     }
+    // A 207 without readable target properties does not confirm that the resource is missing.
+    if (!entry) throw upstreamError();
     return { entry, members: [...members.values()], responseCount: elements.length };
   }
 

@@ -11,3 +11,5 @@ export interface Pan123SyncSettings {
   cachedCount: number;
   lastSync?: { finishedAt: string; status: 'success' | 'partial' | 'failed'; mode?: Pan123SyncMode; message?: string };
 }
+
+export type Pan123SyncPoll = Pan123SyncSettings | { enabled: boolean; running: true; runningMode: Pan123SyncMode };

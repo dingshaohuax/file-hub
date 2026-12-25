@@ -1,7 +1,7 @@
 import type { FilePage, StorageFolder, StoredFile } from '../shared/storage';
 import type { WorkerEnv } from './env';
 import { RequestError } from './errors/request-error';
-import { createPan123Storage, PAN123_ROOT_NAME } from './pan123-webdav';
+import { createPan123Storage, PAN123_ROOT_NAME, type Pan123ListedResource } from './pan123-webdav';
 import { resolveRange, type StoredContent } from './utils/file-content';
 import { checkFileId, checkStorageKey, isShareMetadataKey } from './utils/storage-key';
 
@@ -10,7 +10,10 @@ export type UploadBody = ReadableStream<Uint8Array> | ArrayBuffer | null;
 export interface StorageAdapter {
   maxUploadBytes: number;
   list(folder: string, cursor?: string): Promise<FilePage>;
-  createFile(folder: string, name: string, body: UploadBody, contentType?: string, contentLength?: number): Promise<StoredFile | null>;
+  createFile(
+    folder: string, name: string, body: UploadBody, contentType?: string, contentLength?: number,
+    onCommitted?: (id: string) => Promise<void>,
+  ): Promise<(StoredFile & { resource?: Pan123ListedResource }) | null>;
   createFolder(folder: string, name: string): Promise<StorageFolder>;
   moveFile(id: string, folder: string): Promise<StoredFile>;
   renameFile(id: string, name: string): Promise<StoredFile>;
